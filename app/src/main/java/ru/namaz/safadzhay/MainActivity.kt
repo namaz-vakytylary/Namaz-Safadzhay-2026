@@ -60,14 +60,14 @@ private data class Prayer(val name: String, val tatar: String, val time: String)
 private data class HijriDate(val day: Int, val month: Int, val year: Int)
 
 private const val SOUND_PICKER_REQUEST = 8102
-private const val OPEN_PRAYER_ACTION = "ru.namaz.safadzhay.test.OPEN_PRAYER"
-private const val SETTINGS_PREFS = "settings"
+internal const val OPEN_PRAYER_ACTION = "ru.namaz.safadzhay.test.OPEN_PRAYER"
+internal const val SETTINGS_PREFS = "settings"
 private const val SOUND_URI_KEY = "notification_sound_uri"
 private const val NOTIFICATIONS_ENABLED_KEY = "notifications_enabled"
 private const val EXACT_ALARM_PROMPTED_KEY = "exact_alarm_prompted"
 private const val SHOW_TATAR_NAMES_KEY = "show_tatar_names"
 
-private fun showTatarNames(context: Context): Boolean =
+internal fun showTatarNames(context: Context): Boolean =
     context.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE).getBoolean(SHOW_TATAR_NAMES_KEY, true)
 
 private fun prayerDisplayName(context: Context, russian: String, tatar: String): String =
@@ -1129,6 +1129,7 @@ headerBox.addView(
             lastPrayerRender = ""; lastCalendarRender = ""; lastAlarmSignature = ""
             calendarMonth = calendarMonth.coerceIn(calendarMinMonth(), calendarMaxMonth())
             update(); schedulePrayerNotifications()
+            PrayerWidgets.refresh(applicationContext)
         }
         refreshCitySelectionUi()
     }
@@ -1278,6 +1279,7 @@ headerBox.addView(
             isChecked = prefs.getBoolean(SHOW_TATAR_NAMES_KEY, true)
             setOnCheckedChangeListener { _, checked ->
                 prefs.edit().putBoolean(SHOW_TATAR_NAMES_KEY, checked).apply()
+                PrayerWidgets.refresh(applicationContext)
                 update()
             }
         }
@@ -1338,6 +1340,7 @@ headerBox.addView(
                 setOnClickListener {
                     if (mode != current) {
                         ThemeSettings.save(this@MainActivity, mode)
+                        PrayerWidgets.refresh(applicationContext)
                         recreate()
                     }
                 }
@@ -1386,8 +1389,9 @@ headerBox.addView(
     override fun onRetainNonConfigurationInstance(): Any = scheduleUpdateChecker
 
     private fun onScheduleUpdated() {
-        // A completed download must update alarms even if the activity has closed.
+        // A completed download must update the widget and alarms even if the activity has closed.
         val app = applicationContext
+        PrayerWidgets.refresh(app)
         alarmExecutor.execute {
             runCatching { PrayerAlarmScheduler.rebuild(app) }
                 .onFailure { android.util.Log.w("ScheduleUpdate", "Alarm refresh failed: ${it.javaClass.simpleName}") }
@@ -2200,6 +2204,7 @@ cell.addView(
 
     override fun onResume() {
     super.onResume()
+    PrayerWidgets.refresh(applicationContext)
     handler.removeCallbacks(ticker); handler.post(ticker)
     scheduleUpdateChecker.allowRetryIfDue()
     if (!notificationPermissionPending) startScheduleUpdateCheck()
@@ -2381,7 +2386,7 @@ class PrayerBootReceiver : BroadcastReceiver() {
         PrayerAlarmScheduler.worker.execute {
             try { PrayerAlarmScheduler.rebuild(context.applicationContext) }
             catch (error: Exception) { android.util.Log.w("PrayerRestore", "Restore failed: ${error.javaClass.simpleName}") }
-            finally { pending?.finish() }
+            finally { PrayerWidgets.refresh(context.applicationContext) { pending?.finish() } }
         }
     }
 }

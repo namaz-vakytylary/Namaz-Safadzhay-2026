@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="widget_background_choices" />
+    <item type="id" name="widget_tatar_choices" />
+
+    <style name="PrayerWidgetCellText">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textColor">#FFFFFF</item>
+        <item name="android:textSize">11sp</item>
+    </style>
+
+    <string name="prayer_widget_compact_label">Ближайший намаз</string>
+    <string name="prayer_widget_schedule_label">Расписание намазов</string>
+    <string name="prayer_widget_compact_description">Ближайший намаз и обратный отсчёт</string>
+    <string name="prayer_widget_schedule_description">Обратный отсчёт и пять времён намаза в выбранном городе</string>
+    <string name="prayer_widget_configure">Настройки виджета</string>
+    <string name="prayer_widget_background">Фон</string>
+    <string name="prayer_widget_tatar">Татарские названия</string>
+    <string name="prayer_widget_follow_app">Как в приложении</string>
+    <string name="prayer_widget_white">Белый</string>
+    <string name="prayer_widget_dark">Тёмно-зелёный</string>
+    <string name="prayer_widget_show">Показывать</string>
+    <string name="prayer_widget_hide">Скрыть</string>
+    <string name="prayer_widget_save">Сохранить</string>
+    <string name="prayer_widget_save_failed">Не удалось обновить виджет</string>
+    <string name="prayer_widget_no_schedule">Нет данных о намазе</string>
+    <string name="prayer_widget_tomorrow_name">Завтра · %1$s</string>
+    <string name="prayer_widget_tomorrow_time">Завтра %1$s</string>
+</resources>
