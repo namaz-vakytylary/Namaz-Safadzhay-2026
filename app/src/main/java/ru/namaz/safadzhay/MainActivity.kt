@@ -64,7 +64,6 @@ private const val OPEN_PRAYER_ACTION = "ru.namaz.safadzhay.test.OPEN_PRAYER"
 private const val SETTINGS_PREFS = "settings"
 private const val SOUND_URI_KEY = "notification_sound_uri"
 private const val NOTIFICATIONS_ENABLED_KEY = "notifications_enabled"
-private const val NOTIFY_BEFORE_MIN_KEY = "notify_before_min"
 private const val EXACT_ALARM_PROMPTED_KEY = "exact_alarm_prompted"
 private const val SHOW_TATAR_NAMES_KEY = "show_tatar_names"
 
@@ -921,7 +920,7 @@ headerBox.addView(
     }
 
     private fun notifyBeforeLabel(minutes: Int): String = when (minutes) {
-        0 -> "В момент начала"
+        0 -> "Выключено"
         60 -> "За 1 час"
         1 -> "За 1 минуту"
         else -> "За $minutes минут"
@@ -1031,7 +1030,7 @@ headerBox.addView(
         panelRoute = "lead"
         val prefs = getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
         lateinit var dialog: android.app.Dialog
-        val pair = fullScreenPanel("Когда напоминать", onBack)
+        val pair = fullScreenPanel("Предварительное уведомление", onBack)
         dialog = pair.first
         val root = pair.second
         val values = intArrayOf(0, 5, 10, 15, 20, 30, 45, 60)
@@ -1040,13 +1039,13 @@ headerBox.addView(
             background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(palette.surface) }
             setPadding(dp(10), dp(8), dp(10), dp(8))
         }
-        val current = prefs.getInt(NOTIFY_BEFORE_MIN_KEY, 5)
+        val current = PrayerReminderTiming.read(prefs).advanceMinutes
         values.forEach { minutes ->
             group.addView(RadioButton(this).apply {
                 text = notifyBeforeLabel(minutes); textSize = 16f; setTextColor(palette.onSurface); isChecked = minutes == current
                 setPadding(dp(8), 0, dp(8), 0)
                 setOnClickListener {
-                    prefs.edit().putInt(NOTIFY_BEFORE_MIN_KEY, minutes).apply()
+                    prefs.edit().putInt(PrayerReminderTiming.ADVANCE_KEY, minutes).apply()
                     schedulePrayerNotifications()
                     onBack()
                 }
@@ -1182,31 +1181,59 @@ headerBox.addView(
         pair.first.show()
     }
 
+    private fun notificationSwitchRow(
+        icon: Int, title: String, tagName: String, checked: Boolean, onChange: (Boolean) -> Unit
+    ) = LinearLayout(this).apply {
+        tag = tagName
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(76)
+        setPadding(dp(15), dp(12), dp(15), dp(12))
+        background = surface()
+        addView(notificationIcon(icon), LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(10) })
+        addView(text(title, 17f, palette.onSurface, true).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            maxLines = Int.MAX_VALUE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        val toggle = Switch(this@MainActivity).apply {
+            contentDescription = title
+            isChecked = checked
+            setOnCheckedChangeListener { _, enabled -> onChange(enabled) }
+        }
+        addView(toggle, LinearLayout.LayoutParams(dp(60), dp(52)))
+        setOnClickListener { toggle.performClick() }
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
     private fun showNotificationsScreen(onBack: () -> Unit = {}) {
         panelRoute = "notifications"
         val prefs = getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
-        lateinit var dialog: android.app.Dialog
-        val pair = fullScreenPanel("Уведомления", onBack)
-        dialog = pair.first; val root = pair.second
-        val master = LinearLayout(this).apply {
-            tag = "notification_master"
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(15), dp(12), dp(15), dp(12))
-            background = surface()
+        val timing = PrayerReminderTiming.read(prefs)
+        val (dialog, root) = fullScreenPanel("Уведомления", onBack)
+        val master = notificationSwitchRow(R.drawable.ic_notification, "Уведомления", "notification_master",
+            prefs.getBoolean(NOTIFICATIONS_ENABLED_KEY, false)) { checked ->
+            prefs.edit().putBoolean(NOTIFICATIONS_ENABLED_KEY, checked).apply()
+            schedulePrayerNotifications()
+            if (checked) {
+                if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this,
+                        "android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    notificationPermissionPending = true
+                    requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 7001)
+                } else maybeRequestExactAlarmPermission(true)
+            }
         }
-        master.addView(notificationIcon(R.drawable.ic_notification), LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(10) })
-        master.addView(text("Уведомления", 17f, palette.onSurface, true).apply { gravity = Gravity.CENTER_VERTICAL; maxLines = Int.MAX_VALUE }, LinearLayout.LayoutParams(0, -2, 1f))
-        master.addView(Switch(this).apply {
-            contentDescription = "Уведомления"
-            isChecked = prefs.getBoolean(NOTIFICATIONS_ENABLED_KEY, false)
-            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(NOTIFICATIONS_ENABLED_KEY, checked).apply(); schedulePrayerNotifications(); if (checked) {
-                if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this@MainActivity, "android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) { notificationPermissionPending = true; requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 7001) }
-                else maybeRequestExactAlarmPermission(true)
-            } }
-        }, LinearLayout.LayoutParams(dp(60), dp(52)))
-        master.minimumHeight = dp(76)
         root.addView(master, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         root.addView(text("Приложение будет напоминать о выбранных намазах в указанное вами время.", 14f, palette.notificationText, false).apply { maxLines = Int.MAX_VALUE; setPadding(dp(8), dp(12), dp(8), dp(12)) })
-        root.addView(notificationRow(R.drawable.ic_schedule, "Когда напоминать", notifyBeforeLabel(prefs.getInt(NOTIFY_BEFORE_MIN_KEY, 5))) { showNotifyBeforeDialog { showNotificationsScreen(onBack) } }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        root.addView(notificationRow(R.drawable.ic_schedule, "Предварительное уведомление", notifyBeforeLabel(timing.advanceMinutes)) {
+            showNotifyBeforeDialog { showNotificationsScreen(onBack) }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        val atStart = notificationSwitchRow(R.drawable.ic_alarm_on, "Также уведомлять во время намаза",
+            "notification_at_start", timing.atStart) { checked ->
+            prefs.edit().putBoolean(PrayerReminderTiming.AT_START_KEY, checked).apply()
+            schedulePrayerNotifications()
+        }
+        root.addView(atStart, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         root.addView(notificationRow(R.drawable.ic_checklist, "Намазы для уведомлений", selectedPrayerSummary(prefs)) { showPrayerSelectionDialog { showNotificationsScreen(onBack) } }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         val sound = runCatching { RingtoneManager.getRingtone(this, selectedNotificationSound(this))?.getTitle(this) }.getOrNull() ?: "Системный звук"
         root.addView(notificationRow(R.drawable.ic_music_note, "Звук уведомления", sound) { showSoundScreen() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
@@ -1539,7 +1566,7 @@ headerBox.addView(
 
     private fun schedulePrayerNotifications() {
         val prefs = getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
-        val signature = listOf(selectedCity, LocalDate.now(zone), scheduleRepository.revision(), prefs.getBoolean(NOTIFICATIONS_ENABLED_KEY, false), prefs.getInt(NOTIFY_BEFORE_MIN_KEY, 5), prefs.getString(SOUND_URI_KEY, ""), prayerKeys.map { prefs.getBoolean("notify_$it", true) }, if (Build.VERSION.SDK_INT >= 31) (getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms() else true).joinToString("|")
+        val signature = listOf(selectedCity, LocalDate.now(zone), scheduleRepository.revision(), prefs.getBoolean(NOTIFICATIONS_ENABLED_KEY, false), PrayerReminderTiming.read(prefs), prefs.getString(SOUND_URI_KEY, ""), prayerKeys.map { prefs.getBoolean("notify_$it", true) }, if (Build.VERSION.SDK_INT >= 31) (getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms() else true).joinToString("|")
         if (signature == lastAlarmSignature) return
         lastAlarmSignature = signature
         val app = applicationContext
@@ -2291,29 +2318,32 @@ class PrayerNotificationReceiver : BroadcastReceiver() {
         val prefs = context.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
         if (!prefs.getBoolean(NOTIFICATIONS_ENABLED_KEY, false) || !prefs.getBoolean("notify_$key", true)) return
         val city = prefs.getString("city", "Сафаджай") ?: "Сафаджай"
-        if (intent.hasExtra("city") && intent.getStringExtra("city") != city) return
+        if (intent.getStringExtra("city") != city) return
         val repo = ScheduleRepository.get(context)
         repo.loadSavedIfNeeded()
-        if (intent.hasExtra("revision") && intent.getStringExtra("revision") != repo.revision()) return
+        if (intent.getStringExtra("revision") != repo.revision()) return
         val day = repo.day(if (city == "Москва") "moscow" else "safadzhay", date) ?: return
         val time = PrayerAlarmScheduler.time(day, key) ?: return
         if (time != intent.getStringExtra("time")) return
-        val lead = prefs.getInt(NOTIFY_BEFORE_MIN_KEY, 5).coerceIn(0, 180)
+        val kind = PrayerReminderKind.fromValue(intent.getStringExtra(PrayerReminderKind.EXTRA_KIND)) ?: return
+        val lead = PrayerReminderTiming.read(prefs).leadFor(kind) ?: return
+        if (intent.getIntExtra(PrayerReminderKind.EXTRA_LEAD, -1) != lead) return
         val remaining = PrayerAlarmScheduler.remainingMinutes(date, time, lead, PrayerAlarmScheduler.clock()) ?: return
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, "android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) return
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
-        val deliveredKey = "delivered_$key"
-        val deliveredDatesKey = "delivered_dates_$key"
+        val deliveredDatesKey = kind.deliveredDatesKey(key)
         val deliveredDates = prefs.getStringSet(deliveredDatesKey, emptySet()).orEmpty()
-        if (prefs.getString(deliveredKey, null) == date.toString() || date.toString() in deliveredDates) return
+        if (date.toString() in deliveredDates) return
         val prayer = PrayerAlarmScheduler.russian[index]
         val tatar = PrayerAlarmScheduler.tatar[index]
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val sound = selectedNotificationSound(context)
         val channelId = ensurePrayerNotificationChannel(context)
         if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(channelId)?.importance == NotificationManager.IMPORTANCE_NONE) return
-        val minutes = remaining
-        val reminderText = if (minutes == 0L) "Время намаза: $time" else "До намаза $minutes мин. Время намаза: $time"
+        val reminderText = when (kind) {
+            PrayerReminderKind.ADVANCE -> "До намаза $remaining мин. Время намаза: $time"
+            PrayerReminderKind.AT_START -> "Время намаза: $time"
+        }
         val openApp = Intent(context, MainActivity::class.java).apply {
             action = OPEN_PRAYER_ACTION
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -2334,11 +2364,9 @@ class PrayerNotificationReceiver : BroadcastReceiver() {
 
         if (Build.VERSION.SDK_INT < 33 ||
             ContextCompat.checkSelfPermission(context, "android.permission.POST_NOTIFICATIONS") == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            if (!prefs.edit().putString(deliveredKey, date.toString())
-                .putStringSet(deliveredDatesKey, (deliveredDates + date.toString()).sortedDescending().take(64).toSet()).commit()) return
+            if (!prefs.edit().putStringSet(deliveredDatesKey, (deliveredDates + date.toString()).sortedDescending().take(64).toSet()).commit()) return
             NotificationManagerCompat.from(context)
-                .notify(((date.toEpochDay() % 100000L) * 10L +
-                    listOf("fajr", "zuhr", "asr", "maghrib", "isha").indexOf(key).coerceAtLeast(0)).toInt(), builder.build())
+                .notify(PrayerAlarmScheduler.requestCode(date, key, kind), builder.build())
         }
 
     }

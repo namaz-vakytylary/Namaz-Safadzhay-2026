@@ -120,6 +120,36 @@ class AppRegressionTest {
             assertFalse(shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms.any { shadowOf(it.operation).savedIntent.getStringExtra("key")=="fajr" })
         } finally { c.destroy() }
     }
+    @Test fun revisedPrayerTimeReplacesBothAlarmsAndRejectsOldBroadcasts() {
+        prefs.edit().putBoolean("notifications_enabled", true)
+            .putBoolean(PrayerReminderTiming.AT_START_KEY, true).commit()
+        val manager = app.getSystemService(AlarmManager::class.java)
+        fun fajrAlarms() = shadowOf(manager).scheduledAlarms.filter {
+            val intent = shadowOf(it.operation).savedIntent
+            intent.getStringExtra("date") == tomorrow.toString() && intent.getStringExtra("key") == "fajr"
+        }
+        publish(1, "05:30")
+        assertTrue(repo.sync(true).changed)
+        val activity = Robolectric.buildActivity(MainActivity::class.java).create()
+        try {
+            waitWorkers(activity.get())
+            val before = fajrAlarms()
+            assertEquals(2, before.size)
+            val oldIntents = before.map { Intent(shadowOf(it.operation).savedIntent) }
+            publish(2, "05:32")
+            assertTrue(repo.sync(true).changed)
+            invoke(activity.get(), "onScheduleUpdated")
+            waitWorkers(activity.get())
+            val after = fajrAlarms()
+            assertEquals(2, after.size)
+            assertEquals(before.map { it.triggerAtMs + 120_000 }.toSet(), after.map { it.triggerAtMs }.toSet())
+            assertTrue(after.all { shadowOf(it.operation).savedIntent.getStringExtra("revision") == repo.revision() })
+            oldIntents.forEach { PrayerNotificationReceiver().onReceive(app, it) }
+            waitWorkers(activity.get())
+            assertTrue(shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.isEmpty())
+        } finally { activity.destroy() }
+    }
+
     @Test fun testPackageDefaultsOffAndExplicitEnableSchedulesAlarms() {
         assertEquals("ru.namaz.safadzhay.test",app.packageName)
         publish(1,"05:30");repo.sync(true)
@@ -187,7 +217,11 @@ assertTrue(main.contains("Подключитесь к интернету"))
             prefs.edit().putBoolean("notifications_enabled",true).commit()
             fun fire(key: String, time: String) {
                 PrayerAlarmScheduler.clock = { tomorrow.atTime(java.time.LocalTime.parse(time)).atZone(zone).toInstant().minusSeconds(300) }
-                PrayerNotificationReceiver().onReceive(app,Intent().putExtra("key",key).putExtra("time",time).putExtra("date",tomorrow.toString()))
+                PrayerNotificationReceiver().onReceive(app, Intent()
+                    .putExtra("key", key).putExtra("time", time).putExtra("date", tomorrow.toString())
+                    .putExtra("city", prefs.getString("city", "Сафаджай")).putExtra("revision", repo.revision())
+                    .putExtra(PrayerReminderKind.EXTRA_KIND, PrayerReminderKind.ADVANCE.value)
+                    .putExtra(PrayerReminderKind.EXTRA_LEAD, 5))
                 PrayerAlarmScheduler.worker.submit {}.get(20, TimeUnit.SECONDS)
             }
             try {

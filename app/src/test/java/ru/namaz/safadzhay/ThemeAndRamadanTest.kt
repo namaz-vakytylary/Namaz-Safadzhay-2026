@@ -151,7 +151,7 @@ class ThemeAndRamadanTest {
             invoke(a, "showThemeSelector"); screenshot(panel(a), "selector-$suffix")
             invoke(a, "showSettingsDialog"); clickText(panel(a), "Уведомления")
             screenshot(panel(a), "notifications-$suffix")
-            clickText(panel(a), "Когда напоминать")
+            clickText(panel(a), "Предварительное уведомление")
             assertTrue(walk(panel(a)).filterIsInstance<RadioButton>().all { it.currentTextColor == AppColors(mode == ThemeMode.DARK).onSurface })
             screenshot(panel(a), "lead-$suffix")
             invoke(a, "showSettingsDialog")
