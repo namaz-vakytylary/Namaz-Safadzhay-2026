@@ -2307,7 +2307,7 @@ class PrayerNotificationReceiver : BroadcastReceiver() {
         PrayerAlarmScheduler.worker.execute {
             try { deliver(context.applicationContext, intent) }
             catch (error: Exception) { android.util.Log.w("PrayerReminder", "Delivery rejected: ${error.javaClass.simpleName}") }
-            finally { runCatching { PrayerAlarmScheduler.rebuild(context.applicationContext) }; pending.finish() }
+            finally { runCatching { PrayerAlarmScheduler.rebuild(context.applicationContext) }; pending?.finish() }
         }
     }
     private fun deliver(context: Context, intent: Intent) {
@@ -2381,7 +2381,7 @@ class PrayerBootReceiver : BroadcastReceiver() {
         PrayerAlarmScheduler.worker.execute {
             try { PrayerAlarmScheduler.rebuild(context.applicationContext) }
             catch (error: Exception) { android.util.Log.w("PrayerRestore", "Restore failed: ${error.javaClass.simpleName}") }
-            finally { pending.finish() }
+            finally { pending?.finish() }
         }
     }
 }

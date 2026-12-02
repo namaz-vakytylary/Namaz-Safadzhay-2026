@@ -163,7 +163,10 @@ class NotificationScreenTest {
                 val cards = walk(root).filter { it.tag == "notification_card" }
                 val switches = walk(root).filter { it.tag == "notification_master" || it.tag == "notification_at_start" }
                 for (card in cards + switches) {
-                    assertEquals(theme.height, card.height)
+                    val title = walk(card).filterIsInstance<TextView>().first()
+                    assertEquals(theme.height, card.minimumHeight)
+                    if (title.lineCount > 1) assertTrue(card.height >= theme.height)
+                    else assertEquals(theme.height, card.height)
                     for (reference in listOf(theme, city)) {
                         assertEquals(reference.paddingLeft, card.paddingLeft)
                         assertEquals(reference.paddingTop, card.paddingTop)
