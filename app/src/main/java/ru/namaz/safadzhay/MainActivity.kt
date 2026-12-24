@@ -11,6 +11,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -32,6 +33,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.SeekBar
 import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.RadioButton
@@ -985,7 +988,14 @@ headerBox.addView(
             }, LinearLayout.LayoutParams(dp(20), dp(40)).apply { marginStart = dp(6) })
         }
 
-    private fun fullScreenPanel(titleText: String, onBack: () -> Unit): Pair<android.app.Dialog, LinearLayout> {
+    private fun fullScreenPanel(titleText: String, onBack: () -> Unit) =
+        fullScreenPanel(titleText, null, onBack)
+
+    private fun fullScreenPanel(
+        titleText: String,
+        eyebrow: String?,
+        onBack: () -> Unit
+    ): Pair<android.app.Dialog, LinearLayout> {
         citySettingsSummary = null; cityButtons.clear()
         // Keep one window throughout settings navigation so the home screen is never exposed.
         val dialog = settingsPanel ?: object : android.app.Dialog(this, if (palette.isDark) R.style.AppPanelTheme else R.style.AppPanelThemeLight) {
@@ -1017,7 +1027,19 @@ headerBox.addView(
         }
         val bar = android.widget.FrameLayout(this)
         val back = text("‹", 38f, palette.onSurface, false).apply { setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 38f); contentDescription = "Назад"; isFocusable = true; gravity = Gravity.CENTER; setOnClickListener { onBack() } }
-        bar.addView(label(titleText, 20f, ink, true).apply { gravity = Gravity.CENTER; minHeight = dp(58); maxLines = Int.MAX_VALUE; setPadding(dp(46), 0, dp(46), 0) }, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        if (eyebrow == null) {
+            bar.addView(label(titleText, 20f, ink, true).apply { gravity = Gravity.CENTER; minHeight = dp(58); maxLines = Int.MAX_VALUE; setPadding(dp(46), 0, dp(46), 0) }, android.widget.FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        } else {
+            val heading = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(48), dp(10), 0, dp(18))
+                addView(label(eyebrow, 14f, mint, true))
+                addView(label(titleText, 24f, ink, true), LinearLayout.LayoutParams(-1, -2).apply {
+                    topMargin = dp(6)
+                })
+            }
+            bar.addView(heading, android.widget.FrameLayout.LayoutParams(-1, -2))
+        }
         bar.addView(back, android.widget.FrameLayout.LayoutParams(dp(48), dp(52), Gravity.START or Gravity.CENTER_VERTICAL))
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
         dialog.setContentView(scroll)
@@ -1322,67 +1344,171 @@ headerBox.addView(
         panelRoute = "fajr_alarm"
         val draft = fajrDraft ?: FajrAlarmSettings.read(this)
         fajrDraft = draft
-        val (dialog, root) = fullScreenPanel("Будильник на Фаджр", ::closeFajrAlarm)
-        root.addView(notificationSwitchRow(R.drawable.ic_alarm_on, "Включить будильник", "fajr_alarm_enable", draft.enabled) {
-            fajrDraft = fajrDraft?.copy(enabled = it)
-        })
-        val next = label("", 17f, ink, true).apply {
-            maxLines = Int.MAX_VALUE
-            setPadding(dp(8), dp(14), dp(8), dp(7))
+        val (dialog, root) = fullScreenPanel("Будильник на Фаджр", "Намаз Вакытлары", ::closeFajrAlarm)
+        val cardText = Color.rgb(209, 237, 224)
+        val day = label("", 16f, cardText)
+        val next = label("", 58f, Color.WHITE, true).apply { maxLines = 1 }
+        val prayer = label("", 14f, cardText).apply { maxLines = Int.MAX_VALUE }
+        val timing = label("", 14f, mint, true).apply { gravity = Gravity.END }
+        val toggle = Switch(this).apply {
+            tag = "fajr_alarm_enable"
+            contentDescription = "Включить будильник"
+            isChecked = draft.enabled
+            thumbTintList = ColorStateList.valueOf(Color.rgb(205, 244, 224))
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(Color.rgb(110, 211, 165), Color.rgb(124, 156, 143))
+            )
+            setOnCheckedChangeListener { _, enabled -> fajrDraft = fajrDraft?.copy(enabled = enabled) }
         }
-        val timing = label("", 15f, muted).apply { maxLines = Int.MAX_VALUE }
+        val nextCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(26).toFloat()
+                setColor(Color.rgb(20, 81, 64))
+            }
+            addView(day)
+            addView(LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(next, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(toggle, LinearLayout.LayoutParams(dp(54), dp(48)))
+            }, LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(7)
+                bottomMargin = dp(9)
+            })
+            addView(prayer)
+        }
+        root.addView(nextCard)
+        val clock = DateTimeFormatter.ofPattern("HH:mm")
+        val date = DateTimeFormatter.ofPattern("dd.MM")
         fun display(minutes: Int) {
-            timing.text = FajrAlarm.leadLabel(minutes)
-            val formatter = java.time.format.DateTimeFormatter.ofPattern("dd.MM · HH:mm")
-            next.text = FajrAlarm.next(this, minutes)?.let {
-                "Ближайший звонок: ${it.ring.format(formatter)} · МСК"
-            } ?: "В расписании пока нет следующего Фаджра"
+            timing.text = FajrAlarm.leadLabel(minutes).removeSuffix(" до Фаджра")
+            val upcoming = FajrAlarm.next(this, minutes)
+            val today = LocalDate.now(zone)
+            day.text = when (upcoming?.ring?.toLocalDate()) {
+                today -> "Сегодня"
+                today.plusDays(1) -> "Завтра"
+                else -> upcoming?.ring?.format(date) ?: "Ближайший звонок"
+            }
+            next.text = upcoming?.ring?.format(clock) ?: "—:—"
+            prayer.text = upcoming?.prayer?.format(clock)?.let { "Фаджр в $it · МСК" }
+                ?: "В расписании пока нет следующего Фаджра"
         }
         display(draft.minutesBefore)
-        root.addView(next)
-        root.addView(timing)
-        root.addView(android.widget.SeekBar(this).apply {
-            max = FajrAlarmSettings.MAX_LEAD
-            progress = draft.minutesBefore
-            contentDescription = "Минут до Фаджра"
-            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-                override fun onStartTrackingTouch(bar: android.widget.SeekBar) = Unit
-                override fun onStopTrackingTouch(bar: android.widget.SeekBar) = Unit
-                override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, fromUser: Boolean) {
-                    fajrDraft = fajrDraft?.copy(minutesBefore = value)
-                    display(value)
-                }
+
+        val timingCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = surface(radius = 22)
+            addView(LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(label("Когда звонить", 16f, ink, true), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(timing)
             })
-        }, LinearLayout.LayoutParams(-1, dp(52)))
-        root.addView(label("Мелодия будильника", 17f, ink, true).apply {
-            setPadding(0, dp(12), 0, dp(5))
-        })
-        val tones = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
-        for (sound in FajrSound.entries.filter { it != FajrSound.CUSTOM || draft.sound == FajrSound.CUSTOM }) {
-            tones.addView(RadioButton(this).apply {
-                id = View.generateViewId()
-                text = if (sound == FajrSound.CUSTOM) {
-                    runCatching { RingtoneManager.getRingtone(this@MainActivity, draft.customSound)?.getTitle(this@MainActivity) }
-                        .getOrNull() ?: sound.title
-                } else sound.title
-                textSize = 16f
-                setTextColor(palette.onSurface)
-                minimumHeight = dp(48)
-                isChecked = sound == draft.sound
-                setOnClickListener { fajrDraft = fajrDraft?.copy(sound = sound) }
+            addView(SeekBar(this@MainActivity).apply {
+                max = FajrAlarmSettings.MAX_LEAD
+                progress = max - draft.minutesBefore
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
+                contentDescription = "Время звонка"
+                ViewCompat.setStateDescription(this, FajrAlarm.leadLabel(draft.minutesBefore))
+                setPadding(dp(11), 0, dp(11), 0)
+                progressTintList = ColorStateList.valueOf(mint)
+                progressBackgroundTintList = ColorStateList.valueOf(palette.outline)
+                splitTrack = false
+                thumb = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setSize(dp(24), dp(24))
+                    setColor(palette.surface)
+                    setStroke(dp(2), mint)
+                }
+                thumbOffset = dp(12)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onStartTrackingTouch(bar: SeekBar) = Unit
+                    override fun onStopTrackingTouch(bar: SeekBar) = Unit
+                    override fun onProgressChanged(bar: SeekBar, value: Int, fromUser: Boolean) {
+                        val minutes = bar.max - value
+                        ViewCompat.setStateDescription(bar, FajrAlarm.leadLabel(minutes))
+                        fajrDraft = fajrDraft?.copy(minutesBefore = minutes)
+                        display(minutes)
+                    }
+                })
+            }, LinearLayout.LayoutParams(-1, dp(48)))
+            addView(LinearLayout(this@MainActivity).apply {
+                addView(label("За 60 минут", 13f, muted), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(label("В момент Фаджра", 13f, muted))
             })
         }
-        root.addView(tones)
-        root.addView(notificationRow(R.drawable.ic_music_note, "Выбрать на телефоне", "Мелодии будильника Android") {
-            val picker = Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
-                .putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
-                .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, fajrDraft?.soundUri())
-                .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
-                .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
-            runCatching { startActivityForResult(picker, FAJR_SOUND_PICKER_REQUEST) }.onFailure {
-                Toast.makeText(this, "На телефоне недоступен выбор звука", Toast.LENGTH_LONG).show()
+        root.addView(timingCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+
+        val toneCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(10))
+            background = surface(radius = 22)
+            addView(label("Мелодия будильника", 16f, ink, true))
+        }
+        fun toneTitle(sound: FajrSound): String = if (sound == FajrSound.CUSTOM) {
+            runCatching { RingtoneManager.getRingtone(this, draft.customSound)?.getTitle(this) }
+                .getOrNull() ?: sound.title
+        } else sound.title
+        val toneMenu = label(toneTitle(draft.sound) + "  ▾", 16f, ink).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(palette.background)
+                setStroke(dp(1), palette.outline)
             }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            isFocusable = true
+            setOnClickListener {
+                PopupMenu(this@MainActivity, this).apply {
+                    for (sound in FajrSound.entries.filter { it != FajrSound.CUSTOM || draft.customSound != null }) {
+                        menu.add(toneTitle(sound)).setOnMenuItemClickListener {
+                            fajrDraft = fajrDraft?.copy(sound = sound)
+                            text = toneTitle(sound) + "  ▾"
+                            true
+                        }
+                    }
+                    show()
+                }
+            }
+        }
+        toneCard.addView(toneMenu, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        toneCard.addView(label("Выбрать на телефоне   ›", 16f, mint, true).apply {
+            minimumHeight = dp(48)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            isFocusable = true
+            setOnClickListener {
+                val picker = Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
+                    .putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+                    .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, fajrDraft?.soundUri())
+                    .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                    .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                runCatching { startActivityForResult(picker, FAJR_SOUND_PICKER_REQUEST) }.onFailure {
+                    Toast.makeText(this@MainActivity, "На телефоне недоступен выбор звука", Toast.LENGTH_LONG).show()
+                }
+            }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        root.addView(toneCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+
+        root.addView(label("Попробовать выключить", 16f, mint, true).apply {
+            background = surface(selected = true, radius = 16)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            isFocusable = true
+            setOnClickListener {
+                val minutes = (fajrDraft ?: draft).minutesBefore
+                val millis = FajrAlarm.next(this@MainActivity, minutes)?.ring?.toInstant()?.toEpochMilli()
+                    ?: System.currentTimeMillis()
+                FajrRingActivity.preview(this@MainActivity, millis, minutes)
+            }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+        root.addView(label("Макет экрана звонка без звука", 13f, muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(10))
+        })
         if (!FajrAlarm.canSchedule(this)) {
             root.addView(notificationRow(R.drawable.ic_alarm_on, "Разрешить точные будильники",
                 "Требуется для звонка по расписанию", ::openExactAlarmSettings))
