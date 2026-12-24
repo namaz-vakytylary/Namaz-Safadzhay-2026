@@ -34,7 +34,7 @@ class NotificationScreenTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val prefs get() = app.getSharedPreferences("settings", 0)
     private val sizes = listOf(320 to 640, 360 to 800, 393 to 873, 412 to 915)
-    private val titles = listOf("Предварительное уведомление", "Намазы для уведомлений", "Звук уведомления", "Точные уведомления")
+    private val titles = listOf("Когда напоминать", "Намазы для уведомлений", "Звук уведомления", "Точные уведомления", "Будильник на Фаджр")
 
     @Before fun setup() {
         RuntimeEnvironment.setFontScale(1f)
@@ -78,10 +78,10 @@ class NotificationScreenTest {
     private fun assertAppearance(root: View, dark: Boolean) {
         val colors = AppColors(dark)
         val cards = walk(root).filterIsInstance<ViewGroup>().filter { it.tag == "notification_card" }
-        assertEquals(4, cards.size)
+        assertEquals(titles.size, cards.size)
         assertEquals(titles, cards.map { walk(it).filterIsInstance<TextView>().first().text.toString() })
         val icons = walk(root).filterIsInstance<ImageView>().filter { it.tag == "notification_icon" }
-        assertEquals(6, icons.size)
+        assertEquals(titles.size + 1, icons.size)
         for (icon in icons) {
             assertEquals(colors.primary, icon.imageTintList!!.defaultColor)
             assertTrue("Icon contrast", ColorUtils.calculateContrast(icon.imageTintList!!.defaultColor, colors.surface) >= 3.0)
@@ -238,30 +238,30 @@ class NotificationScreenTest {
         val c = Robolectric.buildActivity(MainActivity::class.java).create().start().resume().visible()
         try {
             val a = c.get()
-            clickText(open(a), "Предварительное уведомление")
-            walk(panel(a)).filterIsInstance<RadioButton>().single { it.text.toString() == "За 30 минут" }.performClick()
+            clickText(open(a), "Когда напоминать")
+            val timing = panel(a)
+            val intervals = walk(timing).filterIsInstance<RadioButton>()
+            assertEquals(listOf(5, 10, 15, 20, 30).map { "За $it минут" }, intervals.map { it.text.toString() })
+            intervals.last().performClick()
+            val atStart = walk(timing).filterIsInstance<Switch>().single { it.contentDescription == "В момент намаза" }
+            assertFalse(atStart.isChecked)
+            atStart.isChecked = true
+            clickText(timing, "Готово")
             assertEquals(30, prefs.getInt("notify_before_min", -1))
             assertEquals("notifications", ReflectionHelpers.getField<String>(a, "panelRoute"))
             clickText(panel(a), "Намазы для уведомлений")
             assertEquals("prayers", ReflectionHelpers.getField<String>(a, "panelRoute"))
             clickText(open(a), "Звук уведомления")
             assertEquals("sound", ReflectionHelpers.getField<String>(a, "panelRoute"))
-            val root = open(a)
-            val atStart = walk(root).filterIsInstance<Switch>().single {
-                it.contentDescription == "Также уведомлять во время намаза"
-            }
-            assertFalse(atStart.isChecked)
-            atStart.isChecked = true
             assertTrue(prefs.getBoolean(PrayerReminderTiming.AT_START_KEY, false))
-            assertEquals(30, prefs.getInt("notify_before_min", -1))
-            clickText(root, "Предварительное уведомление")
-            walk(panel(a)).filterIsInstance<RadioButton>().single { it.text.toString() == "Выключено" }.performClick()
+            clickText(open(a), "Когда напоминать")
+            val editor = panel(a)
+            walk(editor).filterIsInstance<Switch>().single { it.contentDescription == "Напоминать заранее" }.isChecked = false
+            clickText(editor, "Готово")
             assertEquals(0, prefs.getInt("notify_before_min", -1))
-            val savedToggle = walk(panel(a)).filterIsInstance<Switch>().single {
-                it.contentDescription == "Также уведомлять во время намаза"
-            }
-            assertTrue(savedToggle.isChecked)
-            val master = walk(panel(a)).filterIsInstance<Switch>().single { it.contentDescription == "Уведомления" }
+            assertTrue(prefs.getBoolean(PrayerReminderTiming.AT_START_KEY, false))
+            val root = panel(a)
+            val master = walk(root).filterIsInstance<Switch>().single { it.contentDescription == "Уведомления" }
             assertFalse(master.isChecked)
             master.isChecked = true
             assertTrue(prefs.getBoolean("notifications_enabled", false))

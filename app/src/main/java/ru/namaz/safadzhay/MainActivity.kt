@@ -60,14 +60,16 @@ private data class Prayer(val name: String, val tatar: String, val time: String)
 private data class HijriDate(val day: Int, val month: Int, val year: Int)
 
 private const val SOUND_PICKER_REQUEST = 8102
-internal const val OPEN_PRAYER_ACTION = "ru.namaz.safadzhay.test.OPEN_PRAYER"
-internal const val SETTINGS_PREFS = "settings"
+private const val FAJR_SOUND_PICKER_REQUEST = 8103
+private const val FAJR_NOTIFICATION_REQUEST = 8104
+private const val OPEN_PRAYER_ACTION = "ru.namaz.safadzhay.test.OPEN_PRAYER"
+private const val SETTINGS_PREFS = "settings"
 private const val SOUND_URI_KEY = "notification_sound_uri"
 private const val NOTIFICATIONS_ENABLED_KEY = "notifications_enabled"
 private const val EXACT_ALARM_PROMPTED_KEY = "exact_alarm_prompted"
 private const val SHOW_TATAR_NAMES_KEY = "show_tatar_names"
 
-internal fun showTatarNames(context: Context): Boolean =
+private fun showTatarNames(context: Context): Boolean =
     context.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE).getBoolean(SHOW_TATAR_NAMES_KEY, true)
 
 private fun prayerDisplayName(context: Context, russian: String, tatar: String): String =
@@ -116,6 +118,13 @@ private val prayerAlarmWorker = PrayerAlarmScheduler.worker
 private val holidayUpdateWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
 
 class MainActivity : Activity() {
+    companion object {
+        internal const val OPEN_FAJR_SETTINGS = "ru.namaz.safadzhay.test.OPEN_FAJR_SETTINGS"
+    }
+
+    private var fajrDraft: FajrAlarmSettings? = null
+    private var fajrFromNotifications = false
+
     private val zone = ZoneId.of("Europe/Moscow")
     private val handler = Handler(Looper.getMainLooper())
     private var nextNetworkCheck = 0L
@@ -278,20 +287,11 @@ if (needsNotificationPermission) {
     maybeRequestExactAlarmPermission()
     startScheduleUpdateCheck()
 }
-        when (if (openedFromReminder) null else savedInstanceState?.getString("panel_route")) {
-            "notifications" -> showNotificationsScreen { showSettingsDialog() }
-            "settings" -> showSettingsDialog()
-            "qibla" -> showQiblaCompass()
-            "theme" -> showThemeSelector()
-            "city" -> showCityChoice()
-            "lead" -> showNotifyBeforeDialog { showNotificationsScreen { showSettingsDialog() } }
-            "prayers" -> showPrayerSelectionDialog { showNotificationsScreen { showSettingsDialog() } }
-            "sound" -> showSoundScreen()
-            "calibration" -> showCalibration()
-            "ramadan_preview" -> showRamadanPreviewSelector()
-            "test_diagnostics", "test_data", "test_alarms", "test_geo" ->
-                showTestDiagnostics(savedInstanceState!!.getString("panel_route")!!)
+        when {
+            intent?.action == OPEN_FAJR_SETTINGS -> openFajrFromSystem()
+            !openedFromReminder -> restorePanel(savedInstanceState)
         }
+
         if (savedInstanceState?.getBoolean("show_about") == true) showAboutDialog()
         
                 
@@ -1026,32 +1026,77 @@ headerBox.addView(
         return dialog to root
     }
 
+    private fun restorePanel(savedInstanceState: Bundle?) {
+        when (savedInstanceState?.getString("panel_route")) {
+            "notifications" -> showNotificationsScreen { showSettingsDialog() }
+            "settings" -> showSettingsDialog()
+            "qibla" -> showQiblaCompass()
+            "theme" -> showThemeSelector()
+            "city" -> showCityChoice()
+            "lead" -> showNotifyBeforeDialog { showNotificationsScreen { showSettingsDialog() } }
+            "prayers" -> showPrayerSelectionDialog { showNotificationsScreen { showSettingsDialog() } }
+            "sound" -> showSoundScreen()
+            "calibration" -> showCalibration()
+            "ramadan_preview" -> showRamadanPreviewSelector()
+            "fajr_alarm" -> {
+                fajrFromNotifications = savedInstanceState!!.getBoolean("fajr_from_notifications")
+                val stored = FajrAlarmSettings.read(this)
+                fajrDraft = stored.copy(
+                    enabled = savedInstanceState.getBoolean("fajr_enabled", stored.enabled),
+                    minutesBefore = savedInstanceState.getInt("fajr_minutes", stored.minutesBefore),
+                    sound = FajrSound.entries.getOrElse(savedInstanceState.getInt("fajr_sound", stored.sound.ordinal)) { stored.sound },
+                    customSound = savedInstanceState.getString("fajr_custom")?.let(Uri::parse) ?: stored.customSound
+                )
+                showFajrAlarmScreen()
+            }
+            "test_diagnostics", "test_data", "test_alarms", "test_geo", "test_ringing" ->
+                showTestDiagnostics(savedInstanceState!!.getString("panel_route")!!)
+        }
+    }
+
     private fun showNotifyBeforeDialog(onBack: () -> Unit = {}) {
         panelRoute = "lead"
         val prefs = getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
-        lateinit var dialog: android.app.Dialog
-        val pair = fullScreenPanel("Предварительное уведомление", onBack)
-        dialog = pair.first
-        val root = pair.second
-        val values = intArrayOf(0, 5, 10, 15, 20, 30, 45, 60)
-        val group = RadioGroup(this).apply {
+        val current = PrayerReminderTiming.read(prefs)
+        var minutes = current.advanceMinutes.takeIf { it > 0 } ?: prefs.getInt("preferred_advance_min", 5)
+        val (dialog, root) = fullScreenPanel("Когда напоминать", onBack)
+        val choices = RadioGroup(this).apply {
             orientation = RadioGroup.VERTICAL
-            background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(palette.surface) }
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = surface()
         }
-        val current = PrayerReminderTiming.read(prefs).advanceMinutes
-        values.forEach { minutes ->
-            group.addView(RadioButton(this).apply {
-                text = notifyBeforeLabel(minutes); textSize = 16f; setTextColor(palette.onSurface); isChecked = minutes == current
-                setPadding(dp(8), 0, dp(8), 0)
-                setOnClickListener {
-                    prefs.edit().putInt(PrayerReminderTiming.ADVANCE_KEY, minutes).apply()
-                    schedulePrayerNotifications()
-                    onBack()
-                }
-            }, RadioGroup.LayoutParams(-1, dp(56)))
+        for (interval in listOf(5, 10, 15, 20, 30)) {
+            choices.addView(RadioButton(this).apply {
+                id = View.generateViewId()
+                text = notifyBeforeLabel(interval)
+                textSize = 16f
+                setTextColor(palette.onSurface)
+                minimumHeight = dp(48)
+                isChecked = interval == minutes
+                setOnClickListener { minutes = interval }
+            })
         }
-        root.addView(group, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) })
+        choices.visibility = if (current.advanceMinutes > 0) View.VISIBLE else View.GONE
+        var advance = current.advanceMinutes > 0
+        var atStart = current.atStart
+        root.addView(notificationSwitchRow(R.drawable.ic_schedule, "Напоминать заранее", "notification_advance", advance) {
+            advance = it
+            choices.visibility = if (it) View.VISIBLE else View.GONE
+        })
+        root.addView(choices)
+        root.addView(notificationSwitchRow(R.drawable.ic_alarm_on, "В момент намаза", "notification_at_start", atStart) {
+            atStart = it
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        root.addView(button("Готово") {
+            if (!advance && !atStart) {
+                Toast.makeText(this, "Выберите хотя бы одно напоминание", Toast.LENGTH_SHORT).show()
+            } else {
+                prefs.edit().putInt(PrayerReminderTiming.ADVANCE_KEY, if (advance) minutes else 0)
+                    .putInt("preferred_advance_min", minutes)
+                    .putBoolean(PrayerReminderTiming.AT_START_KEY, atStart).apply()
+                schedulePrayerNotifications()
+                onBack()
+            }
+        }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(20) })
         dialog.show()
     }
 
@@ -1129,7 +1174,6 @@ headerBox.addView(
             lastPrayerRender = ""; lastCalendarRender = ""; lastAlarmSignature = ""
             calendarMonth = calendarMonth.coerceIn(calendarMinMonth(), calendarMaxMonth())
             update(); schedulePrayerNotifications()
-            PrayerWidgets.refresh(applicationContext)
         }
         refreshCitySelectionUi()
     }
@@ -1226,15 +1270,13 @@ headerBox.addView(
         }
         root.addView(master, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         root.addView(text("Приложение будет напоминать о выбранных намазах в указанное вами время.", 14f, palette.notificationText, false).apply { maxLines = Int.MAX_VALUE; setPadding(dp(8), dp(12), dp(8), dp(12)) })
-        root.addView(notificationRow(R.drawable.ic_schedule, "Предварительное уведомление", notifyBeforeLabel(timing.advanceMinutes)) {
+        val timingLabel = listOfNotNull(
+            notifyBeforeLabel(timing.advanceMinutes).takeIf { timing.advanceMinutes > 0 },
+            "В момент намаза".takeIf { timing.atStart }
+        ).joinToString(" · ").ifEmpty { "Выключено" }
+        root.addView(notificationRow(R.drawable.ic_schedule, "Когда напоминать", timingLabel) {
             showNotifyBeforeDialog { showNotificationsScreen(onBack) }
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-        val atStart = notificationSwitchRow(R.drawable.ic_alarm_on, "Также уведомлять во время намаза",
-            "notification_at_start", timing.atStart) { checked ->
-            prefs.edit().putBoolean(PrayerReminderTiming.AT_START_KEY, checked).apply()
-            schedulePrayerNotifications()
-        }
-        root.addView(atStart, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         root.addView(notificationRow(R.drawable.ic_checklist, "Намазы для уведомлений", selectedPrayerSummary(prefs)) { showPrayerSelectionDialog { showNotificationsScreen(onBack) } }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         val sound = runCatching { RingtoneManager.getRingtone(this, selectedNotificationSound(this))?.getTitle(this) }.getOrNull() ?: "Системный звук"
         root.addView(notificationRow(R.drawable.ic_music_note, "Звук уведомления", sound) { showSoundScreen() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
@@ -1243,6 +1285,141 @@ headerBox.addView(
             root.addView(notificationRow(R.drawable.ic_alarm_on, "Точные уведомления", if (am.canScheduleExactAlarms()) "Разрешены" else "Нужно разрешить") { maybeRequestExactAlarmPermission(true) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         }
         root.addView(label("Со звуком и вибрацией", 14f, muted).apply { gravity = Gravity.CENTER; background = surface(); maxLines = Int.MAX_VALUE; minimumHeight = dp(56); setPadding(dp(15), dp(12), dp(15), dp(12)) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        val alarm = FajrAlarmSettings.read(this)
+        root.addView(notificationRow(R.drawable.ic_alarm_on, "Будильник на Фаджр",
+            if (alarm.enabled) FajrAlarm.leadLabel(alarm.minutesBefore) else "Выключен") {
+            openFajrAlarm(fromNotifications = true)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        dialog.show()
+    }
+
+    private fun openFajrFromSystem() {
+        intent.action = Intent.ACTION_MAIN
+        openFajrAlarm(fromNotifications = false)
+    }
+
+    private fun openFajrAlarm(fromNotifications: Boolean) {
+        fajrDraft = FajrAlarmSettings.read(this)
+        fajrFromNotifications = fromNotifications
+        showFajrAlarmScreen()
+    }
+
+    private fun closeFajrAlarm() {
+        fajrDraft = null
+        if (fajrFromNotifications) showNotificationsScreen { showSettingsDialog() }
+        else {
+            settingsPanel?.dismiss()
+            panelRoute = ""
+        }
+    }
+
+    private fun showFajrAlarmScreen() {
+        panelRoute = "fajr_alarm"
+        val draft = fajrDraft ?: FajrAlarmSettings.read(this)
+        fajrDraft = draft
+        val (dialog, root) = fullScreenPanel("Будильник на Фаджр", ::closeFajrAlarm)
+        root.addView(notificationSwitchRow(R.drawable.ic_alarm_on, "Включить будильник", "fajr_alarm_enable", draft.enabled) {
+            fajrDraft = fajrDraft?.copy(enabled = it)
+        })
+        val next = label("", 17f, ink, true).apply {
+            maxLines = Int.MAX_VALUE
+            setPadding(dp(8), dp(14), dp(8), dp(7))
+        }
+        val timing = label("", 15f, muted).apply { maxLines = Int.MAX_VALUE }
+        fun display(minutes: Int) {
+            timing.text = FajrAlarm.leadLabel(minutes)
+            val formatter = java.time.format.DateTimeFormatter.ofPattern("dd.MM · HH:mm")
+            next.text = FajrAlarm.next(this, minutes)?.let {
+                "Ближайший звонок: ${it.ring.format(formatter)} · МСК"
+            } ?: "В расписании пока нет следующего Фаджра"
+        }
+        display(draft.minutesBefore)
+        root.addView(next)
+        root.addView(timing)
+        root.addView(android.widget.SeekBar(this).apply {
+            max = FajrAlarmSettings.MAX_LEAD
+            progress = draft.minutesBefore
+            contentDescription = "Минут до Фаджра"
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar) = Unit
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar) = Unit
+                override fun onProgressChanged(bar: android.widget.SeekBar, value: Int, fromUser: Boolean) {
+                    fajrDraft = fajrDraft?.copy(minutesBefore = value)
+                    display(value)
+                }
+            })
+        }, LinearLayout.LayoutParams(-1, dp(52)))
+        root.addView(label("Мелодия будильника", 17f, ink, true).apply {
+            setPadding(0, dp(12), 0, dp(5))
+        })
+        val tones = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        for (sound in FajrSound.entries.filter { it != FajrSound.CUSTOM || draft.sound == FajrSound.CUSTOM }) {
+            tones.addView(RadioButton(this).apply {
+                id = View.generateViewId()
+                text = if (sound == FajrSound.CUSTOM) {
+                    runCatching { RingtoneManager.getRingtone(this@MainActivity, draft.customSound)?.getTitle(this@MainActivity) }
+                        .getOrNull() ?: sound.title
+                } else sound.title
+                textSize = 16f
+                setTextColor(palette.onSurface)
+                minimumHeight = dp(48)
+                isChecked = sound == draft.sound
+                setOnClickListener { fajrDraft = fajrDraft?.copy(sound = sound) }
+            })
+        }
+        root.addView(tones)
+        root.addView(notificationRow(R.drawable.ic_music_note, "Выбрать на телефоне", "Мелодии будильника Android") {
+            val picker = Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
+                .putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+                .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, fajrDraft?.soundUri())
+                .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+            runCatching { startActivityForResult(picker, FAJR_SOUND_PICKER_REQUEST) }.onFailure {
+                Toast.makeText(this, "На телефоне недоступен выбор звука", Toast.LENGTH_LONG).show()
+            }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        if (!FajrAlarm.canSchedule(this)) {
+            root.addView(notificationRow(R.drawable.ic_alarm_on, "Разрешить точные будильники",
+                "Требуется для звонка по расписанию", ::openExactAlarmSettings))
+        }
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+            root.addView(notificationRow(R.drawable.ic_notification, "Разрешить уведомления Android",
+                "Чтобы открыть экран звонка с экрана блокировки") {
+                val prefs = getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+                if (Build.VERSION.SDK_INT >= 33 && (!prefs.getBoolean("fajr_asked_notifications", false) ||
+                        shouldShowRequestPermissionRationale("android.permission.POST_NOTIFICATIONS"))) {
+                    prefs.edit().putBoolean("fajr_asked_notifications", true).apply()
+                    requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), FAJR_NOTIFICATION_REQUEST)
+                } else if (Build.VERSION.SDK_INT >= 26) {
+                    startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                } else {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }
+            })
+        }
+        if (Build.VERSION.SDK_INT >= 34 && !getSystemService(NotificationManager::class.java).canUseFullScreenIntent()) {
+            root.addView(notificationRow(R.drawable.ic_alarm_on, "Разрешить полноэкранный звонок",
+                "Чтобы будильник показывался поверх экрана блокировки") {
+                runCatching { startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                    Uri.parse("package:$packageName"))) }
+            })
+        }
+        root.addView(button("Сохранить") {
+            val saved = fajrDraft ?: draft
+            saved.save(this)
+            val app = applicationContext
+            alarmExecutor.execute {
+                ScheduleRepository.get(app).loadSavedIfNeeded()
+                FajrAlarm.rebuild(app)
+            }
+            lastPrayerRender = ""
+            update()
+            closeFajrAlarm()
+            if (saved.enabled && !FajrAlarm.canSchedule(this)) {
+                showThemedMessage("Будильник на Фаджр", "Разрешите точные будильники в настройках телефона.",
+                    "Открыть настройки", "Позже", ::openExactAlarmSettings)
+            }
+        }, LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(18) })
         dialog.show()
     }
 
@@ -1279,7 +1456,6 @@ headerBox.addView(
             isChecked = prefs.getBoolean(SHOW_TATAR_NAMES_KEY, true)
             setOnCheckedChangeListener { _, checked ->
                 prefs.edit().putBoolean(SHOW_TATAR_NAMES_KEY, checked).apply()
-                PrayerWidgets.refresh(applicationContext)
                 update()
             }
         }
@@ -1340,7 +1516,6 @@ headerBox.addView(
                 setOnClickListener {
                     if (mode != current) {
                         ThemeSettings.save(this@MainActivity, mode)
-                        PrayerWidgets.refresh(applicationContext)
                         recreate()
                     }
                 }
@@ -1389,9 +1564,8 @@ headerBox.addView(
     override fun onRetainNonConfigurationInstance(): Any = scheduleUpdateChecker
 
     private fun onScheduleUpdated() {
-        // A completed download must update the widget and alarms even if the activity has closed.
+        // A completed download must update alarms even if the activity has closed.
         val app = applicationContext
-        PrayerWidgets.refresh(app)
         alarmExecutor.execute {
             runCatching { PrayerAlarmScheduler.rebuild(app) }
                 .onFailure { android.util.Log.w("ScheduleUpdate", "Alarm refresh failed: ${it.javaClass.simpleName}") }
@@ -1551,12 +1725,26 @@ headerBox.addView(
     @Deprecated("Deprecated in Android API, retained for broad compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != SOUND_PICKER_REQUEST || resultCode != Activity.RESULT_OK) return
+        if (resultCode != Activity.RESULT_OK ||
+            requestCode !in setOf(SOUND_PICKER_REQUEST, FAJR_SOUND_PICKER_REQUEST)) return
         val picked = if (Build.VERSION.SDK_INT >= 33) {
             data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
         } else {
             @Suppress("DEPRECATION")
             data?.getParcelableExtra<Uri>(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+        }
+        if (requestCode == FAJR_SOUND_PICKER_REQUEST) {
+            if (picked != null && panelRoute == "fajr_alarm") {
+                val draft = fajrDraft ?: FajrAlarmSettings.read(this)
+                val standard = picked == RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                if (!standard && ((data?.flags ?: 0) and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0) {
+                    runCatching { contentResolver.takePersistableUriPermission(picked, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                }
+                fajrDraft = draft.copy(sound = if (standard) FajrSound.ALARM else FajrSound.CUSTOM,
+                    customSound = picked.takeUnless { standard })
+                showFajrAlarmScreen()
+            }
+            return
         }
         if (picked != null) {
             getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
@@ -2180,6 +2368,19 @@ cell.addView(
             val timeLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             timeLp.marginStart = dp(8)
             row.addView(time, timeLp)
+            if (p.name == "Фаджр" && !scheduleTabSelected) {
+                val enabled = FajrAlarmSettings.read(this).enabled
+                val open = { openFajrAlarm(fromNotifications = false) }
+                row.addView(ImageView(this).apply {
+                    setImageResource(R.drawable.ic_alarm_on)
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                    imageTintList = android.content.res.ColorStateList.valueOf(if (enabled) mint else muted)
+                    contentDescription = if (enabled) "Будильник на Фаджр включён" else "Будильник на Фаджр выключен"
+                    isFocusable = true
+                    setOnClickListener { open() }
+                }, LinearLayout.LayoutParams(dp(48), dp(48)))
+                row.setOnClickListener { open() }
+            }
             val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             lp.bottomMargin = dp(6)
             prayerList.addView(row, lp)
@@ -2189,6 +2390,10 @@ cell.addView(
     override fun onNewIntent(newIntent: Intent) {
         super.onNewIntent(newIntent)
         setIntent(newIntent)
+        if (newIntent.action == OPEN_FAJR_SETTINGS) {
+            openFajrFromSystem()
+            return
+        }
         if (newIntent.action == OPEN_PRAYER_ACTION) {
             aboutDialog?.dismiss()
             settingsPanel?.dismiss()
@@ -2204,7 +2409,6 @@ cell.addView(
 
     override fun onResume() {
     super.onResume()
-    PrayerWidgets.refresh(applicationContext)
     handler.removeCallbacks(ticker); handler.post(ticker)
     scheduleUpdateChecker.allowRetryIfDue()
     if (!notificationPermissionPending) startScheduleUpdateCheck()
@@ -2216,6 +2420,8 @@ cell.addView(
 
         if (panelRoute == "notifications") {
             showNotificationsScreen { showSettingsDialog() }
+        } else if (panelRoute == "fajr_alarm") {
+            showFajrAlarmScreen()
         }
     }
 
@@ -2279,6 +2485,13 @@ startScheduleUpdateCheck()
         outState.putBoolean("city_session_startup_checked", citySelection.session.startupChecked)
         outState.putLong("city_session_latest_fix_nanos", citySelection.session.latestFixNanos)
         outState.putString("selected_date", selectedDate?.toString())
+        fajrDraft?.let {
+            outState.putBoolean("fajr_from_notifications", fajrFromNotifications)
+            outState.putBoolean("fajr_enabled", it.enabled)
+            outState.putInt("fajr_minutes", it.minutesBefore)
+            outState.putInt("fajr_sound", it.sound.ordinal)
+            outState.putString("fajr_custom", it.customSound?.toString())
+        }
         outState.putBoolean("schedule_tab", scheduleTabSelected)
         outState.putString("calendar_month", calendarMonth.toString())
         outState.putBoolean("show_about", aboutDialog?.isShowing == true)
@@ -2386,7 +2599,7 @@ class PrayerBootReceiver : BroadcastReceiver() {
         PrayerAlarmScheduler.worker.execute {
             try { PrayerAlarmScheduler.rebuild(context.applicationContext) }
             catch (error: Exception) { android.util.Log.w("PrayerRestore", "Restore failed: ${error.javaClass.simpleName}") }
-            finally { PrayerWidgets.refresh(context.applicationContext) { pending?.finish() } }
+            finally { pending?.finish() }
         }
     }
 }

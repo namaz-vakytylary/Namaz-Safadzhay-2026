@@ -18,7 +18,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.Executors
 
-/** TEST source set only. No telemetry, alarm writes or GPS requests. */
+/** TEST diagnostics and user-initiated test playback. */
 internal object TestDiagnosticsUi {
     const val available = true
     internal val reader = Executors.newSingleThreadExecutor()
@@ -59,12 +59,20 @@ internal object TestDiagnosticsUi {
             "test_data" -> "Данные расписаний"
             "test_alarms" -> "Уведомления · TEST"
             "test_geo" -> "Геолокация · TEST"
+            "test_ringing" -> "Тест"
             else -> "Диагностика · TEST"
         }
         val pair = host.panel(title, route) {
             if (route == "test_diagnostics" || route == "test_data") host.settings() else host.open("test_diagnostics")
         }
         val root = pair.second.apply { tag = route }
+        if (route == "test_ringing") {
+            add(host, root, R.drawable.ic_alarm_on, "Проверить будильник на Фаджр", "Пробный звонок с выбранной мелодией") {
+                FajrRingActivity.test(host.activity)
+            }
+            pair.first.show()
+            return
+        }
         add(host, root, R.drawable.ic_schedule, "Чтение сведений", "Сохранённые данные устройства…")
         pair.first.show()
         // Controller and session state belongs to the UI thread.
@@ -207,6 +215,7 @@ internal object TestDiagnosticsUi {
         add(host, root, R.drawable.ic_schedule, "Кеш", cacheStatus(info)) { host.open("test_data") }
         add(host, root, R.drawable.ic_schedule, "Источник расписаний", "GitHub · namaz-vakytylary/namaz-schedules")
         permissions.forEach { (label, value) -> add(host, root, R.drawable.ic_checklist, label, value) }
+        add(host, root, R.drawable.ic_alarm_on, "Тест", "Пробный звонок будильника") { host.open("test_ringing") }
         add(host, root, R.drawable.ic_notification, "Проверка уведомлений · TEST", "Факты планирования и разрешения") { host.open("test_alarms") }
         add(host, root, R.drawable.ic_location, "Геолокация · TEST", "Результат и защита ручного выбора") { host.open("test_geo") }
         add(host, root, R.drawable.ic_holiday_crescent, "Проверка Рамадана", "Существующий тестовый режим") { host.ramadan() }

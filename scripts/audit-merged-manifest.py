@@ -29,9 +29,9 @@ expected = {
     ('activity', 'ru.rustore.sdk.activitylauncher.RuStoreActivityLauncher'): ('false', None),
     ('service', 'ru.rustore.sdk.metrics.internal.presentation.SendMetricsEventJobService'): ('false', 'android.permission.BIND_JOB_SERVICE'),
     ('activity', 'ru.namaz.safadzhay.MainActivity'): ('true', None),
-    ('activity', 'ru.namaz.safadzhay.PrayerWidgetSettingsActivity'): ('true', None),
-    ('receiver', 'ru.namaz.safadzhay.CompactPrayerWidget'): ('false', None),
-    ('receiver', 'ru.namaz.safadzhay.SchedulePrayerWidget'): ('false', None),
+    ('activity', 'ru.namaz.safadzhay.FajrRingActivity'): ('false', None),
+    ('receiver', 'ru.namaz.safadzhay.FajrAlarmReceiver'): ('false', None),
+    ('service', 'ru.namaz.safadzhay.FajrRingingService'): ('false', None),
     ('receiver', 'ru.namaz.safadzhay.PrayerNotificationReceiver'): ('false', None),
     ('receiver', 'ru.namaz.safadzhay.PrayerBootReceiver'): ('false', None),
     ('receiver', 'androidx.profileinstaller.ProfileInstallReceiver'): ('true', 'android.permission.DUMP'),
@@ -45,30 +45,16 @@ for e in components:
     assert e.get(A + 'grantUriPermissions', 'false') == 'false'
     assert e.get(A + 'testOnly', 'false') == 'false'
     assert not e.findall('intent-filter/data'), 'Unexpected deep link or URI scheme'
-activity = app.find("activity[@{http://schemas.android.com/apk/res/android}name='ru.namaz.safadzhay.MainActivity']")
+activity = app.find('activity')
 filters = activity.findall('intent-filter')
 assert len(filters) == 1
 assert {e.get(A + 'name') for e in filters[0].findall('action')} == {'android.intent.action.MAIN'}
 assert {e.get(A + 'name') for e in filters[0].findall('category')} == {'android.intent.category.LAUNCHER'}
-def actions(component):
-    return {action.get(A + 'name') for action in component.findall('intent-filter/action')}
-
-widget_settings = app.find(f"activity[@{A}name='ru.namaz.safadzhay.PrayerWidgetSettingsActivity']")
-assert actions(widget_settings) == {'android.appwidget.action.APPWIDGET_CONFIGURE'}
-assert not widget_settings.findall('intent-filter/category')
-for name, resource in (
-    ('CompactPrayerWidget', '@xml/prayer_widget_compact_info'),
-    ('SchedulePrayerWidget', '@xml/prayer_widget_schedule_info'),
-):
-    receiver = app.find(f"receiver[@{A}name='ru.namaz.safadzhay.{name}']")
-    assert actions(receiver) == {'android.appwidget.action.APPWIDGET_UPDATE'}
-    rule = receiver.find(f"meta-data[@{A}name='android.appwidget.provider']")
-    assert rule.get(A + 'resource') == resource
-
 permissions = {e.get(A + 'name') for e in root.findall('uses-permission')}
 assert permissions == {'android.permission.' + name for name in (
     'INTERNET', 'ACCESS_NETWORK_STATE', 'POST_NOTIFICATIONS', 'VIBRATE', 'RECEIVE_BOOT_COMPLETED',
-    'SCHEDULE_EXACT_ALARM', 'ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION')
+    'SCHEDULE_EXACT_ALARM', 'ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION', 'FOREGROUND_SERVICE',
+    'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'USE_FULL_SCREEN_INTENT', 'WAKE_LOCK')
 } | {'ru.namaz.safadzhay.test.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'}
 permission = root.find('permission')
 assert permission.get(A + 'name') == 'ru.namaz.safadzhay.test.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'

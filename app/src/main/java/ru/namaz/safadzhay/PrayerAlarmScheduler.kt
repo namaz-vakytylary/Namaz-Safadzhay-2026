@@ -58,6 +58,7 @@ internal object PrayerAlarmScheduler {
         TestAlarmTrace.begin(app, clock().toEpochMilli())
         try {
             rebuildAlarms(app)
+            FajrAlarm.rebuild(app)
             TestAlarmTrace.finish(app, true)
         } catch (error: Exception) {
             TestAlarmTrace.finish(app, false)
