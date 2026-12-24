@@ -1284,12 +1284,12 @@ headerBox.addView(
             val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
             root.addView(notificationRow(R.drawable.ic_alarm_on, "Точные уведомления", if (am.canScheduleExactAlarms()) "Разрешены" else "Нужно разрешить") { maybeRequestExactAlarmPermission(true) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         }
-        root.addView(label("Со звуком и вибрацией", 14f, muted).apply { gravity = Gravity.CENTER; background = surface(); maxLines = Int.MAX_VALUE; minimumHeight = dp(56); setPadding(dp(15), dp(12), dp(15), dp(12)) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         val alarm = FajrAlarmSettings.read(this)
         root.addView(notificationRow(R.drawable.ic_alarm_on, "Будильник на Фаджр",
             if (alarm.enabled) FajrAlarm.leadLabel(alarm.minutesBefore) else "Выключен") {
             openFajrAlarm(fromNotifications = true)
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        root.addView(label("Со звуком и вибрацией", 14f, muted).apply { gravity = Gravity.CENTER; background = surface(); maxLines = Int.MAX_VALUE; minimumHeight = dp(56); setPadding(dp(15), dp(12), dp(15), dp(12)) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         dialog.show()
     }
 
@@ -2338,8 +2338,29 @@ cell.addView(
                 alpha = if (palette.isDark && passed && displayDate == now.toLocalDate()) 0.70f else 1f
             }
 
-            row.addView(PrayerIconView(this, p.name, if (isIftar) palette.ramadanAccent else if (isNext) mint else muted), LinearLayout.LayoutParams(dp(34), dp(42)).apply { rightMargin = dp(8) })
-            
+            val hasAlarm = p.name == "Фаджр" && !scheduleTabSelected
+            val icon = if (hasAlarm) {
+                val enabled = FajrAlarmSettings.read(this).enabled
+                val open = { openFajrAlarm(fromNotifications = false) }
+                row.setOnClickListener { open() }
+                ImageView(this).apply {
+                    setImageResource(R.drawable.ic_alarm_on)
+                    setPadding(dp(6), dp(6), dp(6), dp(6))
+                    imageTintList = android.content.res.ColorStateList.valueOf(if (enabled) mint else muted)
+                    contentDescription = if (enabled) "Будильник на Фаджр включён" else "Будильник на Фаджр выключен"
+                    isFocusable = true
+                    setOnClickListener { open() }
+                }
+            } else {
+                PrayerIconView(this, p.name, if (isIftar) palette.ramadanAccent else if (isNext) mint else muted)
+            }
+            icon.tag = "prayer_row_icon"
+            val iconLayout = LinearLayout.LayoutParams(dp(34), dp(42))
+            if (!hasAlarm) {
+                iconLayout.marginEnd = dp(8)
+                row.addView(icon, iconLayout)
+            }
+
             val nameBox = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -2368,18 +2389,9 @@ cell.addView(
             val timeLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             timeLp.marginStart = dp(8)
             row.addView(time, timeLp)
-            if (p.name == "Фаджр" && !scheduleTabSelected) {
-                val enabled = FajrAlarmSettings.read(this).enabled
-                val open = { openFajrAlarm(fromNotifications = false) }
-                row.addView(ImageView(this).apply {
-                    setImageResource(R.drawable.ic_alarm_on)
-                    setPadding(dp(12), dp(12), dp(12), dp(12))
-                    imageTintList = android.content.res.ColorStateList.valueOf(if (enabled) mint else muted)
-                    contentDescription = if (enabled) "Будильник на Фаджр включён" else "Будильник на Фаджр выключен"
-                    isFocusable = true
-                    setOnClickListener { open() }
-                }, LinearLayout.LayoutParams(dp(48), dp(48)))
-                row.setOnClickListener { open() }
+            if (hasAlarm) {
+                iconLayout.marginStart = dp(8)
+                row.addView(icon, iconLayout)
             }
             val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             lp.bottomMargin = dp(6)

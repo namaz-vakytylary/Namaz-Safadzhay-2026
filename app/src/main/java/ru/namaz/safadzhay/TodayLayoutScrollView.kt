@@ -101,7 +101,7 @@ internal class TodayLayoutScrollView(context: Context) : ScrollView(context) {
         margins(c.card, 0, px { it.cardGap })
         for (i in 0 until c.prayers.childCount) {
             val row = c.prayers.getChildAt(i) as ViewGroup
-            height(row.getChildAt(0), px { it.iconHeight })
+            row.findViewWithTag<View>("prayer_row_icon")?.let { height(it, px { g -> g.iconHeight }) }
             padding(row, dp(12), px { it.rowPadding }, dp(12), px { it.rowPadding })
             row.minimumHeight = px { it.rowHeight }
             margins(row, 0, if (i == c.prayers.childCount - 1) 0 else px { it.prayerGap })
