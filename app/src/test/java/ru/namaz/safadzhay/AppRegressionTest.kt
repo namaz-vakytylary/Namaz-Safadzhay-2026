@@ -212,8 +212,10 @@ assertTrue(main.contains("Подключитесь к интернету"))
         c=Robolectric.buildActivity(MainActivity::class.java).create();waitWorkers(c.get())
         try {
             val rows=ReflectionHelpers.getField<LinearLayout>(c.get(),"prayerList")
-            assertTrue((rows.getChildAt(0) as ViewGroup).let { row ->
-                val box=row.getChildAt(1) as ViewGroup;box.getChildAt(1).visibility==View.GONE })
+            val fajr = rows.getChildAt(0) as ViewGroup
+            val names = (0 until fajr.childCount).map(fajr::getChildAt).filterIsInstance<LinearLayout>().single()
+            assertEquals("Фаджр", (names.getChildAt(0) as TextView).text.toString())
+            assertEquals(View.GONE, names.getChildAt(1).visibility)
             prefs.edit().putBoolean("notifications_enabled",true).commit()
             fun fire(key: String, time: String) {
                 PrayerAlarmScheduler.clock = { tomorrow.atTime(java.time.LocalTime.parse(time)).atZone(zone).toInstant().minusSeconds(300) }
