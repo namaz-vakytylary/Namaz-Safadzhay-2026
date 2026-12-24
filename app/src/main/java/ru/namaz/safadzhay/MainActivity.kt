@@ -1299,6 +1299,11 @@ headerBox.addView(
     }
 
     private fun openFajrAlarm(fromNotifications: Boolean) {
+        // The Fajr row also gives access to a ringing alarm if Android hid its notification.
+        FajrRingingService.active?.let {
+            startActivity(it.screenIntent(this))
+            return
+        }
         fajrDraft = FajrAlarmSettings.read(this)
         fajrFromNotifications = fromNotifications
         showFajrAlarmScreen()
