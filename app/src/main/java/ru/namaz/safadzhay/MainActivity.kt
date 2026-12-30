@@ -811,11 +811,13 @@ headerBox.addView(
         }
         val months = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val prev = label("‹", 27f).apply {
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 27f)
             gravity = Gravity.CENTER
             contentDescription = "Предыдущий месяц"
             setOnClickListener { shiftCalendarMonth(-1) }
         }
         val next = label("›", 27f).apply {
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 27f)
             gravity = Gravity.CENTER
             contentDescription = "Следующий месяц"
             setOnClickListener { shiftCalendarMonth(1) }
