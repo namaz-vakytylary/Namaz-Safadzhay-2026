@@ -54,7 +54,7 @@ class AutomaticCityTest {
         shadowOf(manager).setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
         shadowOf(manager).setProviderEnabled(LocationManager.GPS_PROVIDER, false)
         shadowOf(manager).setLastKnownLocation(LocationManager.NETWORK_PROVIDER, null)
-        TestNetwork.offline(app)
+        TestNetwork.offline(app); TestNetwork.published(app)
     }
 
     private fun fix(city: ScheduleCity = moscow, accuracyMeters: Float = 20f, ageSeconds: Long = 0L) =

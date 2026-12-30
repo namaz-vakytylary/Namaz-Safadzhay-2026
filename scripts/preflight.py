@@ -15,14 +15,14 @@ fixture_path = ROOT / 'verification/original_timetables.json'
 assert hashlib.sha256(fixture_path.read_bytes()).hexdigest() == (ROOT / 'verification/timetables.sha256').read_text().strip(), 'Original fixture was changed'
 fixture = json.loads(fixture_path.read_text())
 for name, original in fixture.items():
-    block = s.split('private val '+name+' = listOf(', 1)[1].split('\n    )', 1)[0]
-    actual = re.findall(r'PrayerDay\("([^\"]+)", "([^\"]+)", "([^\"]+)", "([^\"]+)", "([^\"]+)", "([^\"]+)"\)', block)
-    assert [list(x) for x in actual] == original, name + ': original prayer times changed'
-    assert len(actual) == 153 and len({x[0] for x in actual}) == 153
-    for i, row in enumerate(actual):
+    assert len(original) == 153 and len({x[0] for x in original}) == 153
+    for i, row in enumerate(original):
         assert dt.date.fromisoformat(row[0]) == dt.date(2026, 8, 1) + dt.timedelta(days=i)
         for value in row[1:]: dt.time.fromisoformat(value)
-    print('PASS exact original timetable:', name, '153 days / 765 times')
+    print('PASS preserved verification fixture:', name, '153 days / 765 times')
+assert 'private val safadzhayData' not in s and 'private val moscowData' not in s
+assert not re.search(r'PrayerDay\(\s*"', s), 'Embedded prayer schedule in production'
+assert 'Данные расписаний' not in s
 manifest = ET.parse(ROOT / 'app/src/main/AndroidManifest.xml').getroot()
 ns = '{http://schemas.android.com/apk/res/android}'
 permissions = {x.get(ns+'name') for x in manifest.findall('uses-permission')}
@@ -35,7 +35,7 @@ app = manifest.find('application')
 assert app.get(ns+'allowBackup') == 'false'
 assert app.get(ns+'usesCleartextTraffic') == 'false'
 build = (ROOT / 'app/build.gradle.kts').read_text()
-for required in ['namespace = "ru.namaz.safadzhay"', 'applicationId = "ru.namaz.safadzhay"','versionCode = 33','versionName = "1.3"','isDebuggable = false']:
+for required in ['namespace = "ru.namaz.safadzhay"', 'applicationId = "ru.namaz.safadzhay"','versionCode = 34','versionName = "1.4"','isDebuggable = false']:
     assert required in build, required
 assert not any((ROOT / 'app').glob('*.jks'))
 tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0')
@@ -49,13 +49,13 @@ assert strings.find("string[@name='app_name']").text == 'Намаз Вакытл
 assert '"ru.namaz.safadzhay.OPEN_PRAYER"' in s
 assert 'ru.namaz.safadzhay.test' not in s
 assert 'getBoolean(NOTIFICATIONS_ENABLED_KEY, false)' not in s
-assert 'val ramadanDay = HolidayCalendar.ramadanDay(ramadanDate)' in s
+assert 'hijriRepository.day(ramadanDate)' in s and 'HolidayCalendar.ramadanDay(ramadanDate)' in s
 assert not re.search(r'(?i)\b(fake|demo|forced)\w*', s), 'Temporary production override'
 assert not re.search(r'LocalDate\.(?:of\(2026,\s*8,\s*10\)|parse\("2026-08-10"\))', s)
 for name, expected in json.loads((ROOT/'verification/ramadan-resources.sha256.json').read_text()).items():
     assert hashlib.sha256((ROOT/'app/src/main/res/drawable'/name).read_bytes()).hexdigest() == expected, name
 baseline = json.loads((ROOT/'verification/stable-baseline.json').read_text())
-assert 33 > baseline['versionCode']
+assert 34 > baseline['versionCode']
 assert baseline['certificateSha256'] == (ROOT/'verification/release-certificate.sha256').read_text().strip()
 resources = {p.stem for p in (ROOT/'app/src/main/res').rglob('*') if p.is_file()}
 for code in SRC.glob('*.kt'):
@@ -73,4 +73,4 @@ assert "if: github.ref == 'refs/heads/main'" in workflow
 assert hashlib.sha256((ROOT/'gradle/wrapper/gradle-wrapper.jar').read_bytes()).hexdigest() == '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046'
 assert 'distributionSha256Sum=31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26' in (ROOT/'gradle/wrapper/gradle-wrapper.properties').read_text()
 subprocess.run(['bash','-n',str(ROOT/'gradlew')],check=True)
-print('PASS stable 1.3/33 identity, notification defaults, real Ramadan dates, original Ramadan images, data, permissions, XML, shell syntax and manual CI gates')
+print('PASS stable 1.4/34 identity, notification defaults, real Ramadan dates, original Ramadan images, data, permissions, XML, shell syntax and manual CI gates')
