@@ -52,6 +52,7 @@ import java.time.Duration
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.atan2
@@ -60,7 +61,6 @@ import kotlin.math.sin
 import kotlin.math.PI
 
 private data class Prayer(val name: String, val tatar: String, val time: String)
-private data class HijriDate(val day: Int, val month: Int, val year: Int)
 
 private const val SOUND_PICKER_REQUEST = 8102
 private const val FAJR_SOUND_PICKER_REQUEST = 8103
@@ -118,7 +118,7 @@ private fun ensurePrayerNotificationChannel(context: Context): String {
 
 // Process-wide queues let a completed download rebuild alarms even if its screen was closed.
 private val prayerAlarmWorker = PrayerAlarmScheduler.worker
-private val holidayUpdateWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+private val calendarUpdateWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
 
 class MainActivity : Activity() {
     companion object {
@@ -146,7 +146,9 @@ class MainActivity : Activity() {
     private lateinit var scheduleRepository: ScheduleRepository
     private lateinit var scheduleUpdateChecker: ScheduleUpdateChecker
     private lateinit var holidayRepository: HolidayRepository
-    private var holidayCheckAt = Long.MIN_VALUE
+    private lateinit var hijriRepository: HijriRepository
+    private var calendarCheckAt = Long.MIN_VALUE
+    private var calendarCheckRunning = false
     private var panelRoute = ""
     private var appUpdateController: AppUpdateController? = null
     private var appUpdateSuccessBanner: AppUpdateSuccessBanner? = null
@@ -193,11 +195,10 @@ class MainActivity : Activity() {
     private lateinit var mainScroll: ScrollView
     private lateinit var calendarPanel: LinearLayout
     private lateinit var calendarTitle: TextView
+    private lateinit var calendarStatus: TextView
     private lateinit var calendarGrid: android.widget.GridLayout
     private lateinit var holidayCard: LinearLayout
-    private var calendarMonth: java.time.YearMonth = java.time.YearMonth.now(
-    ZoneId.of("Europe/Moscow")
-)
+    private var calendarMonth = YearMonth.now(zone)
     private val prayerKeys = listOf("fajr", "zuhr", "asr", "maghrib", "isha")
     private val prayerRussian = listOf("Фаджр", "Зухр", "Аср", "Магриб", "Иша")
     private val prayerTatar = listOf("Иртәнге намаз", "Өйлә намазы", "Икенде намазы", "Ахшам намазы", "Ястү намазы")
@@ -249,7 +250,8 @@ class MainActivity : Activity() {
         scheduleRepository = ScheduleRepository.get(applicationContext)
         scheduleUpdateChecker = (lastNonConfigurationInstance as? ScheduleUpdateChecker)
             ?: ScheduleUpdateChecker(applicationContext)
-            holidayRepository = HolidayRepository(applicationContext)
+        holidayRepository = HolidayRepository(applicationContext)
+        hijriRepository = HijriRepository(applicationContext)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val openedFromReminder = intent?.action == OPEN_PRAYER_ACTION
         selectedDate = savedInstanceState?.getString("selected_date")?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: uiNow().toLocalDate()
@@ -268,8 +270,8 @@ class MainActivity : Activity() {
         scheduleTabSelected = savedInstanceState?.getBoolean("schedule_tab") ?: false
         if (openedFromReminder) { selectedDate = LocalDate.now(zone); scheduleTabSelected = false }
         calendarMonth = savedInstanceState?.getString("calendar_month")?.let {
-            runCatching { java.time.YearMonth.parse(it) }.getOrNull()
-        } ?: java.time.YearMonth.from(selectedDate)
+            runCatching { YearMonth.parse(it) }.getOrNull()
+        } ?: YearMonth.from(selectedDate)
         createNotificationChannel()
         buildUi()
         update()
@@ -316,39 +318,57 @@ if (needsNotificationPermission) {
         if (openedFromReminder) intent.action = Intent.ACTION_MAIN
 
     }
-private fun startScheduleUpdateCheck() {
-    val elapsed = android.os.SystemClock.elapsedRealtime()
-    if (holidayCheckAt == Long.MIN_VALUE || elapsed - holidayCheckAt >= 300_000) {
-    holidayCheckAt = elapsed
-    holidayUpdateWorker.execute {
-    val year = LocalDate.now(zone).year
-    for (targetYear in year..minOf(year + 1, 2100)) {
-        holidayRepository.loadSaved(targetYear)?.let { HolidayCalendar.setRemote(targetYear, it) }
-    }
-    holidayRepository.downloadYears((year..minOf(year + 1, 2100)).toSet()).forEach { (loadedYear, holidays) ->
-        HolidayCalendar.setRemote(loadedYear, holidays)
-    }
-    handler.post { if (!isDestroyed) { lastCalendarRender = ""; update() } }
-    }
-    }
-    scheduleUpdateChecker.checkOnce(
-        
-        onProgress = { year, value ->
-            showScheduleUpdateDialog(year, value)
-        },
-        onFinished = {
-            handler.post {
-                scheduleProgressRequested = false
-                if (!scheduleUpdateCompletionPending) {
-                    dismissScheduleUpdateDialog()
+    private fun refreshCalendars(force: Boolean) {
+        val elapsed = android.os.SystemClock.elapsedRealtime()
+        if (calendarCheckRunning || (!force && calendarCheckAt != Long.MIN_VALUE &&
+                elapsed - calendarCheckAt < 300_000L)) return
+        calendarCheckAt = elapsed
+        calendarCheckRunning = true
+        val year = LocalDate.now(zone).year
+        val holidayYears = (year..year + 1).filter { it in 2026..2100 }.toSet()
+        val hijriYears = (year - 1..year + 1).toSet().plus(selectedDate?.year ?: year)
+        calendarUpdateWorker.execute {
+            try {
+                hijriRepository.loadSaved()
+                holidayYears.forEach { targetYear ->
+                    holidayRepository.loadSaved(targetYear)?.let { HolidayCalendar.setRemote(targetYear, it) }
+                }
+                if (ScheduleUpdateChecker.isOnline(applicationContext)) {
+                    holidayRepository.loadManifest()?.let { manifest ->
+                        hijriRepository.sync(manifest, hijriYears)
+                        holidayRepository.downloadYears(holidayYears, manifest).forEach { (loadedYear, holidays) ->
+                            HolidayCalendar.setRemote(loadedYear, holidays)
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                android.util.Log.w("CalendarUpdate", "Background check failed: ${error.javaClass.simpleName}")
+            } finally {
+                handler.post {
+                    calendarCheckRunning = false
+                    if (!isDestroyed) {
+                        lastCalendarRender = ""
+                        update()
+                    }
                 }
             }
-        },
-        onChanged = {
-            onScheduleUpdated()
         }
-    )
-}
+    }
+
+    private fun startScheduleUpdateCheck(forceCalendars: Boolean = false) {
+        refreshCalendars(forceCalendars)
+        scheduleUpdateChecker.checkOnce(
+            onProgress = { year, value -> showScheduleUpdateDialog(year, value) },
+            onFinished = {
+                handler.post {
+                    scheduleProgressRequested = false
+                    if (!scheduleUpdateCompletionPending) dismissScheduleUpdateDialog()
+                }
+            },
+            onChanged = { onScheduleUpdated() }
+        )
+    }
+
     private fun text(value: String, size: Float, color: Int, bold: Boolean = false): TextView = TextView(this).apply {
         text = value
         textSize = size
@@ -781,7 +801,7 @@ headerBox.addView(
         }
         scheduleButtonView = label("Расписание", 13f, muted, true).apply {
             gravity = Gravity.CENTER; isFocusable = true
-            setOnClickListener { scheduleTabSelected = true; calendarMonth = java.time.YearMonth.from(selectedDate); update() }
+            setOnClickListener { scheduleTabSelected = true; calendarMonth = YearMonth.from(selectedDate); update() }
         }
         modeRow.addView(todayButtonView, LinearLayout.LayoutParams(0, dp(38), 1f))
         modeRow.addView(scheduleButtonView, LinearLayout.LayoutParams(0, dp(38), 1f))
@@ -790,8 +810,16 @@ headerBox.addView(
             orientation = LinearLayout.VERTICAL; background = surface(); setPadding(dp(8), dp(5), dp(8), dp(7)); visibility = View.GONE
         }
         val months = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val prev = label("‹", 27f).apply { setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 27f); gravity = Gravity.CENTER; contentDescription = "Предыдущий месяц"; setOnClickListener { if (calendarMonth > calendarMinMonth()) { calendarMonth = calendarMonth.minusMonths(1); renderInlineCalendar() } } }
-        val next = label("›", 27f).apply { setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 27f); gravity = Gravity.CENTER; contentDescription = "Следующий месяц"; setOnClickListener { if (calendarMonth < calendarMaxMonth()) { calendarMonth = calendarMonth.plusMonths(1); renderInlineCalendar() } } }
+        val prev = label("‹", 27f).apply {
+            gravity = Gravity.CENTER
+            contentDescription = "Предыдущий месяц"
+            setOnClickListener { shiftCalendarMonth(-1) }
+        }
+        val next = label("›", 27f).apply {
+            gravity = Gravity.CENTER
+            contentDescription = "Следующий месяц"
+            setOnClickListener { shiftCalendarMonth(1) }
+        }
         months.addView(prev, LinearLayout.LayoutParams(dp(44), dp(40))); TouchTargets.expand(prev)
         calendarTitle = label("", 16f, ink, true).apply { gravity = Gravity.CENTER }
         months.addView(calendarTitle, LinearLayout.LayoutParams(0, dp(40), 1f))
@@ -799,6 +827,13 @@ headerBox.addView(
         calendarPanel.addView(months)
         calendarGrid = android.widget.GridLayout(this).apply { columnCount = 7; alignmentMode = android.widget.GridLayout.ALIGN_BOUNDS }
         calendarPanel.addView(calendarGrid, LinearLayout.LayoutParams(-1, -2))
+        calendarStatus = label("", 14f, muted).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(6), dp(6), dp(4))
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        calendarPanel.addView(calendarStatus, LinearLayout.LayoutParams(-1, -2))
         headerBox.addView(calendarPanel, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
         holidayCard = LinearLayout(this).apply {
     orientation = LinearLayout.VERTICAL
@@ -1194,7 +1229,9 @@ headerBox.addView(
         if (selectedCity != city.name) {
             selectedCity = city.name
             lastPrayerRender = ""; lastCalendarRender = ""; lastAlarmSignature = ""
-            calendarMonth = calendarMonth.coerceIn(calendarMinMonth(), calendarMaxMonth())
+            val minMonth = calendarMinMonth()
+        val maxMonth = calendarMaxMonth()
+        calendarMonth = calendarMonth.coerceIn(minMonth, maxMonth)
             update(); schedulePrayerNotifications()
         }
         refreshCitySelectionUi()
@@ -1674,7 +1711,7 @@ headerBox.addView(
                 setOnClickListener {
                     RamadanUiPreview.select(this@MainActivity, scene)
                     selectedDate = uiNow().toLocalDate()
-                    calendarMonth = java.time.YearMonth.from(selectedDate)
+                    calendarMonth = YearMonth.from(selectedDate)
                     scheduleTabSelected = false
                     lastCalendarRender = ""; lastPrayerRender = ""
                     settingsPanel?.dismiss()
@@ -1909,25 +1946,30 @@ headerBox.addView(
     private fun selectedCityId() = if (selectedCity == "Москва") "moscow" else "safadzhay"
     private fun dataForCity(city: String): List<PrayerDay> =
         scheduleRepository.days(if (city == "Москва") "moscow" else "safadzhay")
-   private fun calendarMinMonth(): java.time.YearMonth {
-    val data = currentData()
-    return if (data.isNotEmpty()) {
-        minOf(java.time.YearMonth.from(LocalDate.parse(data.first().date)), java.time.YearMonth.from(LocalDate.now(zone)))
-    } else {
-        val currentYear = LocalDate.now(zone).year
-        java.time.YearMonth.of(currentYear, 1)
+    private fun calendarMinMonth(): YearMonth {
+        val startOfYear = YearMonth.of(uiNow().year, 1)
+        val firstPublished = currentData().firstOrNull()?.let { YearMonth.from(LocalDate.parse(it.date)) }
+        return minOf(startOfYear, firstPublished ?: startOfYear).minusMonths(1)
     }
-}
 
-private fun calendarMaxMonth(): java.time.YearMonth {
-    val data = currentData()
-    return if (data.isNotEmpty()) {
-        maxOf(java.time.YearMonth.from(LocalDate.parse(data.last().date)), java.time.YearMonth.from(LocalDate.now(zone)))
-    } else {
-        val currentYear = LocalDate.now(zone).year
-        java.time.YearMonth.of(currentYear, 12)
+    private fun calendarMaxMonth(): YearMonth {
+        val endOfYear = YearMonth.of(uiNow().year, 12)
+        val lastPublished = currentData().lastOrNull()?.let { YearMonth.from(LocalDate.parse(it.date)) }
+        return maxOf(endOfYear, lastPublished ?: endOfYear).plusMonths(1)
     }
-}
+
+    private fun shiftCalendarMonth(delta: Long) {
+        val target = calendarMonth.plusMonths(delta)
+        if (target in calendarMinMonth()..calendarMaxMonth()) selectCalendarDate(target.atDay(1))
+    }
+
+    private fun selectCalendarDate(date: LocalDate) {
+        selectedDate = date
+        calendarMonth = YearMonth.from(date)
+        scheduleTabSelected = true
+        update()
+    }
+
     private fun formatRussianDate(date: LocalDate): String {
         val months = listOf(
             "Января", "Февраля", "Марта", "Апреля", "Мая", "Июня",
@@ -1939,7 +1981,9 @@ private fun calendarMaxMonth(): java.time.YearMonth {
     private fun dayFor(date: LocalDate): PrayerDay? = scheduleRepository.day(selectedCityId(), date)
 
     private fun renderInlineCalendar() {
-        calendarMonth = calendarMonth.coerceIn(calendarMinMonth(), calendarMaxMonth())
+        val minMonth = calendarMinMonth()
+        val maxMonth = calendarMaxMonth()
+        calendarMonth = calendarMonth.coerceIn(minMonth, maxMonth)
         if (!::calendarGrid.isInitialized) return
         val renderKey = "$calendarMonth|$selectedDate|${uiNow().toLocalDate()}"
         if (lastCalendarRender == renderKey) return
@@ -1975,7 +2019,9 @@ private fun calendarMaxMonth(): java.time.YearMonth {
         val cells = ((leading + calendarMonth.lengthOfMonth() + 6) / 7) * 7
         for (i in 0 until cells) {
             val d = startDate.plusDays(i.toLong())
-            val inMonth = d.monthValue == calendarMonth.monthValue && d.year == calendarMonth.year
+            val dayMonth = YearMonth.from(d)
+            val inMonth = dayMonth == calendarMonth
+            val canSelect = dayMonth in minMonth..maxMonth
             val isSelected = d == selected
             val isToday = d == today
             val hasEvent = eventsFor(d).isNotEmpty()
@@ -1985,25 +2031,17 @@ private fun calendarMaxMonth(): java.time.YearMonth {
             val cell = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                isClickable = inMonth
+                isClickable = canSelect
                 isFocusable = isClickable
                 contentDescription = formatRussianDate(d) + eventsFor(d).joinToString("; ", prefix = if (hasEvent) "; " else "")
                 this.isSelected = isSelected
-                if (isClickable) {
-                    setOnClickListener {
-                        selectedDate = d
-                        scheduleTabSelected = true
-                        calendarMonth = java.time.YearMonth.from(d)
-                        updateTabStyles()
-                        update()
-                    }
-                }
+                if (canSelect) setOnClickListener { selectCalendarDate(d) }
             }
 
             val dayNumber = text(
                 d.dayOfMonth.toString(),
                 15f,
-                if (!inMonth) palette.calendarOutsideMonth else if (isSelected && !hasHoliday) palette.onPrimary else palette.onSurface,
+                if (isSelected && !hasHoliday) palette.onPrimary else if (!inMonth) palette.calendarOutsideMonth else palette.onSurface,
                 isSelected
             ).apply {
                 gravity = Gravity.CENTER
@@ -2125,10 +2163,7 @@ cell.addView(
         val maxDate = calendarMaxMonth().atEndOfMonth()
         val initial = selectedDate?.coerceIn(minDate, maxDate) ?: LocalDate.now(zone).coerceIn(minDate, maxDate)
         val dialog = DatePickerDialog(this, if (palette.isDark) R.style.AppDialogTheme else R.style.AppDialogThemeLight, { _, year, month, dayOfMonth ->
-            selectedDate = LocalDate.of(year, month + 1, dayOfMonth)
-            scheduleTabSelected = true
-            updateTabStyles()
-            update()
+            selectCalendarDate(LocalDate.of(year, month + 1, dayOfMonth))
         }, initial.year, initial.monthValue - 1, initial.dayOfMonth)
         dialog.datePicker.minDate = minDate.atStartOfDay(zone).toInstant().toEpochMilli()
         dialog.datePicker.maxDate = maxDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
@@ -2152,7 +2187,7 @@ cell.addView(
     private fun retryScheduleDownload() {
         scheduleProgressRequested = true
         scheduleUpdateChecker.allowRetry()
-        startScheduleUpdateCheck()
+        startScheduleUpdateCheck(forceCalendars = true)
     }
 
     private fun update() {
@@ -2162,7 +2197,12 @@ cell.addView(
         countdownStart.visibility = View.VISIBLE
 
         val ramadanDate = if (scheduleTabSelected) selectedDate ?: todayDate else todayDate
-        val ramadanDay = RamadanUiPreview.ramadanDay(this, ramadanDate) ?: HolidayCalendar.ramadanDay(ramadanDate)
+        val publishedHijri = hijriRepository.day(ramadanDate)
+        val ramadanDay = RamadanUiPreview.ramadanDay(this, ramadanDate) ?: if (publishedHijri != null) {
+            publishedHijri.day.takeIf { publishedHijri.month == 9 }
+        } else {
+            HolidayCalendar.ramadanDay(ramadanDate)
+        }
         val ramadanDayText = ramadanCard.findViewWithTag<TextView>("ramadan_day")
         if (ramadanDay != null) {
             ramadanCard.visibility = View.VISIBLE
@@ -2173,7 +2213,6 @@ cell.addView(
         }
         
         
-        prayerList.visibility = View.VISIBLE
         if (!scheduleTabSelected) selectedDate = todayDate
         if (selectedDate == null) selectedDate = todayDate
         val realToday = LocalDate.now(zone)
@@ -2182,7 +2221,7 @@ cell.addView(
             lastDay = realToday; schedulePrayerNotifications()
             if (previousDay != null) {
                 if (!scheduleTabSelected && previousDay.year != realToday.year) {
-                    calendarMonth = java.time.YearMonth.from(todayDate); lastCalendarRender = ""
+                    calendarMonth = YearMonth.from(todayDate); lastCalendarRender = ""
                 }
                 scheduleUpdateChecker.allowRetry(); startScheduleUpdateCheck()
             }
@@ -2207,6 +2246,17 @@ cell.addView(
         }
 
         val selectedDay = dayFor(selected)
+        val showCalendarStatus = scheduleTabSelected && selectedDay == null
+        if (showCalendarStatus) {
+            val message = if (scheduleRepository.isLoaded) {
+                "Расписание на ${formatRussianDate(selected)} ещё не загружено"
+            } else {
+                "Читаем сохранённое расписание…"
+            }
+            if (calendarStatus.text != message) calendarStatus.text = message
+        }
+        calendarStatus.visibility = if (showCalendarStatus) View.VISIBLE else View.GONE
+        prayerList.visibility = if (showCalendarStatus) View.GONE else View.VISIBLE
         scheduleRetry.visibility = if (selectedDay == null && scheduleRepository.isLoaded) View.VISIBLE else View.GONE
         if (selectedDay == null) {
             ramadanCountdownBackground.visibility = View.GONE
@@ -2416,6 +2466,7 @@ cell.addView(
     }
 
     private fun hijriFor(date: LocalDate): HijriDate? {
+        hijriRepository.day(date)?.let { return it }
         if (date < LocalDate.of(2026, 8, 1) || date > LocalDate.of(2026, 12, 31)) {
             return runCatching { java.time.chrono.HijrahDate.from(date).let { HijriDate(it.get(java.time.temporal.ChronoField.DAY_OF_MONTH), it.get(java.time.temporal.ChronoField.MONTH_OF_YEAR), it.get(java.time.temporal.ChronoField.YEAR)) } }.getOrNull()
         }
@@ -2543,7 +2594,7 @@ cell.addView(
             panelRoute = ""
             scheduleTabSelected = false
             selectedDate = LocalDate.now(zone)
-            calendarMonth = java.time.YearMonth.from(selectedDate)
+            calendarMonth = YearMonth.from(selectedDate)
             update()
             mainScroll.scrollTo(0, 0)
             newIntent.action = Intent.ACTION_MAIN

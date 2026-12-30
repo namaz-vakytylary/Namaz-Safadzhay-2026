@@ -60,8 +60,8 @@ class AppRegressionTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
     private fun invoke(a: MainActivity, method: String) = ReflectionHelpers.callInstanceMethod<Unit>(a, method)
-    private fun publish(version: Int, fajr: String) {
-        val date = tomorrow.toString(); val year = tomorrow.year
+    private fun publish(version: Int, fajr: String, day: LocalDate = tomorrow) {
+        val date = day.toString(); val year = day.year
         val cities = JSONArray()
         listOf("safadzhay", "moscow").forEach { city ->
             val day = JSONObject().put("date", date).put("fajr", if(city == "moscow") "06:30" else fajr)
@@ -181,6 +181,44 @@ class AppRegressionTest {
 assertTrue(main.contains("Подключитесь к интернету"))
         } finally { c.destroy() }
     }
+    @Test fun adjacentCalendarCellsSelectTheirDateAcrossYearsWithoutUsingThePreviousTimes() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).create()
+        try {
+            val screen = activity.get()
+            waitWorkers(screen)
+            val thisDecember = LocalDate.now(zone).withMonth(12).withDayOfMonth(31)
+            // A December ending on Sunday has no January cells in its grid.
+            val december = if (thisDecember.dayOfWeek == DayOfWeek.SUNDAY) thisDecember.minusYears(1) else thisDecember
+            val january = december.plusDays(1)
+            ReflectionHelpers.setField(screen, "selectedDate", december)
+            ReflectionHelpers.setField(screen, "calendarMonth", YearMonth.from(december))
+            ReflectionHelpers.setField(screen, "scheduleTabSelected", true)
+            invoke(screen, "update")
+            val grid = ReflectionHelpers.getField<GridLayout>(screen, "calendarGrid")
+            val calendarTitle = ReflectionHelpers.getField<TextView>(screen, "calendarTitle")
+            val calendarStatus = ReflectionHelpers.getField<TextView>(screen, "calendarStatus")
+            fun cell(prefix: String) = (0 until grid.childCount).map(grid::getChildAt).firstOrNull {
+                it.contentDescription?.toString()?.startsWith(prefix) == true
+            }
+            assertTrue(cell("1 Января ${january.year}")!!.performClick())
+            assertEquals(january, ReflectionHelpers.getField<LocalDate>(screen, "selectedDate"))
+            assertEquals("Январь ${january.year}", calendarTitle.text.toString())
+            assertEquals(View.VISIBLE, calendarStatus.visibility)
+            assertTrue(calendarStatus.text.toString().contains("1 Января ${january.year}"))
+            val prayerList = ReflectionHelpers.getField<LinearLayout>(screen, "prayerList")
+            assertEquals(View.GONE, prayerList.visibility)
+            publish(1, "06:48", january)
+            assertTrue(repo.sync(true).changed)
+            invoke(screen, "update")
+            assertEquals(View.GONE, calendarStatus.visibility)
+            assertEquals(View.VISIBLE, prayerList.visibility)
+            assertTrue("06:48" in texts(prayerList))
+            assertTrue(cell("31 Декабря ${december.year}")!!.performClick())
+            assertEquals(december, ReflectionHelpers.getField<LocalDate>(screen, "selectedDate"))
+            assertEquals("Декабрь ${december.year}", calendarTitle.text.toString())
+        } finally { activity.destroy() }
+    }
+
     @Test fun accessibilityActionsHaveNamesAndDateRemainsReadable() {
         val c=Robolectric.buildActivity(MainActivity::class.java).create()
         try {

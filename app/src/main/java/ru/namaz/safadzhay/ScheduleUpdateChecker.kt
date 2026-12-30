@@ -19,14 +19,7 @@ internal class ScheduleUpdateChecker(
         check = { false },
         progressCheck = { progress ->
             val app = context.applicationContext
-            val manager =
-                app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-
-            val online = manager.activeNetwork
-                ?.let { manager.getNetworkCapabilities(it) }
-                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-
-            val changed = ScheduleRepository.get(app).sync(online, progress).changed
+            val changed = ScheduleRepository.get(app).sync(isOnline(app), progress).changed
             if (changed) PrayerAlarmScheduler.worker.execute { kotlin.runCatching { PrayerAlarmScheduler.rebuild(app) } }
             changed
         }
@@ -101,6 +94,13 @@ internal class ScheduleUpdateChecker(
 
     companion object {
         internal val worker = Executors.newSingleThreadExecutor()
+
+        internal fun isOnline(context: Context): Boolean {
+            val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            return manager.activeNetwork
+                ?.let { manager.getNetworkCapabilities(it) }
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        }
     }
 }
     

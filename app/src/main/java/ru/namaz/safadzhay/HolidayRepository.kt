@@ -44,14 +44,17 @@ internal class HolidayRepository(
 
     @Synchronized fun download(year: Int): List<Holiday>? = downloadYears(setOf(year))[year]
 
-    /** One manifest for current year and any published next-year entry. */
-    @Synchronized fun downloadYears(years: Set<Int>): Map<Int, List<Holiday>> = try {
+    fun loadManifest(): JSONObject? = runCatching {
+        val bytes = downloadBytes(ScheduleRepository.BASE_URL + "manifest.json", MAX_MANIFEST_SIZE)
+        require(bytes.size <= MAX_MANIFEST_SIZE)
+        RemoteJson.objectFrom(bytes).also { require(it.strictInt("schemaVersion") == 1) }
+    }.getOrNull()
+
+    @Synchronized fun downloadYears(
+        years: Set<Int>, manifest: JSONObject? = loadManifest()
+    ): Map<Int, List<Holiday>> = try {
         require(years.all { it in 2026..2100 })
-        val manifestBytes = downloadBytes(ScheduleRepository.BASE_URL + "manifest.json", MAX_MANIFEST_SIZE)
-        require(manifestBytes.size <= MAX_MANIFEST_SIZE)
-        val manifest = RemoteJson.objectFrom(manifestBytes)
-        require(manifest.strictInt("schemaVersion") == 1)
-        val array = manifest.getJSONArray("holidays")
+        val array = requireNotNull(manifest).getJSONArray("holidays")
         require(array.length() <= 100)
         val entries = (0 until array.length()).map { parseEntry(array.getJSONObject(it)) }
         require(entries.map { it.year }.distinct().size == entries.size)
