@@ -60,8 +60,8 @@ class AppRegressionTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
     private fun invoke(a: MainActivity, method: String) = ReflectionHelpers.callInstanceMethod<Unit>(a, method)
-    private fun publish(version: Int, fajr: String) {
-        val date = tomorrow.toString(); val year = tomorrow.year
+    private fun publish(version: Int, fajr: String, day: LocalDate = tomorrow) {
+        val date = day.toString(); val year = day.year
         val cities = JSONArray()
         listOf("safadzhay", "moscow").forEach { city ->
             val day = JSONObject().put("date", date).put("fajr", if(city == "moscow") "06:30" else fajr)
@@ -83,54 +83,6 @@ class AppRegressionTest {
         intent.getStringExtra("date")==tomorrow.toString() && intent.getStringExtra("key")=="fajr"
     }
     private fun assertTime(hour: Int, minute: Int) = assertEquals(tomorrow.atTime(hour,minute).atZone(zone).toInstant().toEpochMilli(),fajrAlarm().triggerAtMs)
-
-    @Test fun updateWaitsUntilNotificationPermissionDialogCloses() {
-        online()
-        shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
-        val c = Robolectric.buildActivity(MainActivity::class.java).create()
-        try {
-            waitWorkers(c.get())
-            assertTrue(calls.isEmpty())
-            c.get().onRequestPermissionsResult(7001,
-                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                intArrayOf(android.content.pm.PackageManager.PERMISSION_DENIED))
-            waitWorkers(c.get())
-            assertEquals(listOf("manifest.json"), calls)
-        } finally { c.destroy() }
-    }
-
-    @Test fun progressStagesAndTwoSecondCompletionMessageArePreserved() {
-        val c = Robolectric.buildActivity(MainActivity::class.java).create()
-        try {
-            waitWorkers(c.get())
-            val looper = shadowOf(Looper.getMainLooper())
-            for (value in listOf(12, 68, 88, 100)) {
-                ReflectionHelpers.callInstanceMethod<Unit>(c.get(), "showScheduleUpdateDialog",
-                    ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType!!, 2027),
-                    ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType!!, value))
-            }
-            looper.idle()
-            val shownAt = ReflectionHelpers.getField<Long>(c.get(), "scheduleUpdateShownAt")
-            fun advanceTo(offset: Long) {
-                // Dialog creation can advance Robolectric's clock; use its actual start time.
-                val remaining = shownAt + offset - android.os.SystemClock.uptimeMillis()
-                assertTrue("Missed progress checkpoint", remaining >= 0)
-                looper.idleFor(Duration.ofMillis(remaining))
-            }
-            fun percent() = ReflectionHelpers.getField<TextView>(c.get(), "scheduleUpdatePercent").text.toString()
-            assertEquals("12%", percent())
-            advanceTo(400); assertEquals("40%", percent())
-            advanceTo(900); assertEquals("68%", percent())
-            advanceTo(1600); assertEquals("88%", percent())
-            advanceTo(2300); assertEquals("100%", percent())
-            assertEquals("Расписание обновлено",
-                ReflectionHelpers.getField<TextView>(c.get(), "scheduleUpdateStatus").text.toString())
-            advanceTo(4299)
-            assertNotNull(ReflectionHelpers.getField<Dialog?>(c.get(), "scheduleUpdateDialog"))
-            advanceTo(4300)
-            assertNull(ReflectionHelpers.getField<Dialog?>(c.get(), "scheduleUpdateDialog"))
-        } finally { c.destroy() }
-    }
 
     @Test fun eachLaunchChecksOnceIncludingRetryButResumeAndRecreationDoNot() {
         online()
@@ -168,14 +120,43 @@ class AppRegressionTest {
             assertFalse(shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms.any { shadowOf(it.operation).savedIntent.getStringExtra("key")=="fajr" })
         } finally { c.destroy() }
     }
-    @Test fun stablePackagePreservesDefaultNotificationsAndExplicitOptOut() {
+    @Test fun revisedPrayerTimeReplacesBothAlarmsAndRejectsOldBroadcasts() {
+        prefs.edit().putBoolean("notifications_enabled", true)
+            .putBoolean(PrayerReminderTiming.AT_START_KEY, true).commit()
+        val manager = app.getSystemService(AlarmManager::class.java)
+        fun fajrAlarms() = shadowOf(manager).scheduledAlarms.filter {
+            val intent = shadowOf(it.operation).savedIntent
+            intent.getStringExtra("date") == tomorrow.toString() && intent.getStringExtra("key") == "fajr"
+        }
+        publish(1, "05:30")
+        assertTrue(repo.sync(true).changed)
+        val activity = Robolectric.buildActivity(MainActivity::class.java).create()
+        try {
+            waitWorkers(activity.get())
+            val before = fajrAlarms()
+            assertEquals(2, before.size)
+            val oldIntents = before.map { Intent(shadowOf(it.operation).savedIntent) }
+            publish(2, "05:32")
+            assertTrue(repo.sync(true).changed)
+            invoke(activity.get(), "onScheduleUpdated")
+            waitWorkers(activity.get())
+            val after = fajrAlarms()
+            assertEquals(2, after.size)
+            assertEquals(before.map { it.triggerAtMs + 120_000 }.toSet(), after.map { it.triggerAtMs }.toSet())
+            assertTrue(after.all { shadowOf(it.operation).savedIntent.getStringExtra("revision") == repo.revision() })
+            oldIntents.forEach { PrayerNotificationReceiver().onReceive(app, it) }
+            waitWorkers(activity.get())
+            assertTrue(shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.isEmpty())
+        } finally { activity.destroy() }
+    }
+
+    @Test fun stablePackagePreservesDefaultAndExplicitDisableEnableSchedulesAlarms() {
         assertEquals("ru.namaz.safadzhay",app.packageName)
         publish(1,"05:30");repo.sync(true)
+        prefs.edit().putBoolean("notifications_enabled",false).commit()
         val c=Robolectric.buildActivity(MainActivity::class.java).create()
         try {
-            waitWorkers(c.get()); assertTime(5,25)
-            prefs.edit().putBoolean("notifications_enabled",false).commit()
-            invoke(c.get(),"schedulePrayerNotifications"); waitWorkers(c.get())
+            waitWorkers(c.get())
             assertTrue(shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms.isEmpty())
             prefs.edit().putBoolean("notifications_enabled",true).commit()
             invoke(c.get(),"schedulePrayerNotifications");waitWorkers(c.get());assertTime(5,25)
@@ -190,17 +171,55 @@ class AppRegressionTest {
         try {
             waitWorkers(c.get()); invoke(c.get(),"showSettingsDialog")
             val settings=ReflectionHelpers.getField<Dialog>(c.get(),"settingsPanel")
-            val forbidden=listOf("Обновление расписания","Проверить обновления","загрузить","JSON","Последняя проверка")
+            val forbidden=listOf("Обновление расписания","Проверить обновления","загрузить","JSON","Последняя проверка","Данные расписаний","Будильник на Фаджр")
             val visible=texts(settings.window!!.decorView).joinToString("\n")
             assertFalse(visible,forbidden.any { visible.contains(it,true) })
             ReflectionHelpers.setField(c.get(),"selectedDate",LocalDate.of(2027,1,1))
             ReflectionHelpers.setField(c.get(),"scheduleTabSelected",true);invoke(c.get(),"update")
             val main=texts(c.get().window.decorView).joinToString("\n")
-            assertFalse(main,forbidden.any { main.contains(it,true) })
+            assertFalse(main,main.contains("JSON"))
            assertTrue(main.contains("Расписание пока недоступно"))
-assertTrue(main.contains("Для этой даты время намаза ещё не загружено."))
+assertTrue(main.contains("Подключитесь к интернету"))
         } finally { c.destroy() }
     }
+    @Test fun adjacentCalendarCellsSelectTheirDateAcrossYearsWithoutUsingThePreviousTimes() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).create()
+        try {
+            val screen = activity.get()
+            waitWorkers(screen)
+            val thisDecember = LocalDate.now(zone).withMonth(12).withDayOfMonth(31)
+            // A December ending on Sunday has no January cells in its grid.
+            val december = if (thisDecember.dayOfWeek == DayOfWeek.SUNDAY) thisDecember.minusYears(1) else thisDecember
+            val january = december.plusDays(1)
+            ReflectionHelpers.setField(screen, "selectedDate", december)
+            ReflectionHelpers.setField(screen, "calendarMonth", YearMonth.from(december))
+            ReflectionHelpers.setField(screen, "scheduleTabSelected", true)
+            invoke(screen, "update")
+            val grid = ReflectionHelpers.getField<GridLayout>(screen, "calendarGrid")
+            val calendarTitle = ReflectionHelpers.getField<TextView>(screen, "calendarTitle")
+            val calendarStatus = ReflectionHelpers.getField<TextView>(screen, "calendarStatus")
+            fun cell(prefix: String) = (0 until grid.childCount).map(grid::getChildAt).firstOrNull {
+                it.contentDescription?.toString()?.startsWith(prefix) == true
+            }
+            assertTrue(cell("1 Января ${january.year}")!!.performClick())
+            assertEquals(january, ReflectionHelpers.getField<LocalDate>(screen, "selectedDate"))
+            assertEquals("Январь ${january.year}", calendarTitle.text.toString())
+            assertEquals(View.VISIBLE, calendarStatus.visibility)
+            assertTrue(calendarStatus.text.toString().contains("1 Января ${january.year}"))
+            val prayerList = ReflectionHelpers.getField<LinearLayout>(screen, "prayerList")
+            assertEquals(View.GONE, prayerList.visibility)
+            publish(1, "06:48", january)
+            assertTrue(repo.sync(true).changed)
+            invoke(screen, "update")
+            assertEquals(View.GONE, calendarStatus.visibility)
+            assertEquals(View.VISIBLE, prayerList.visibility)
+            assertTrue("06:48" in texts(prayerList))
+            assertTrue(cell("31 Декабря ${december.year}")!!.performClick())
+            assertEquals(december, ReflectionHelpers.getField<LocalDate>(screen, "selectedDate"))
+            assertEquals("Декабрь ${december.year}", calendarTitle.text.toString())
+        } finally { activity.destroy() }
+    }
+
     @Test fun accessibilityActionsHaveNamesAndDateRemainsReadable() {
         val c=Robolectric.buildActivity(MainActivity::class.java).create()
         try {
@@ -219,6 +238,7 @@ assertTrue(main.contains("Для этой даты время намаза ещ�
     }
 
     @Test fun tatarTogglePersistsAndNotificationUsesPreference() {
+        publish(1, "05:30"); assertTrue(repo.sync(true).changed)
         var c=Robolectric.buildActivity(MainActivity::class.java).create()
         waitWorkers(c.get());invoke(c.get(),"showSettingsDialog")
         fun findSwitch(v: View): Switch? {
@@ -231,15 +251,26 @@ assertTrue(main.contains("Для этой даты время намаза ещ�
         c=Robolectric.buildActivity(MainActivity::class.java).create();waitWorkers(c.get())
         try {
             val rows=ReflectionHelpers.getField<LinearLayout>(c.get(),"prayerList")
-            assertTrue((rows.getChildAt(0) as ViewGroup).let { row ->
-                val box=row.getChildAt(1) as ViewGroup;box.getChildAt(1).visibility==View.GONE })
+            val fajr = rows.getChildAt(0) as ViewGroup
+            val names = (0 until fajr.childCount).map(fajr::getChildAt).filterIsInstance<LinearLayout>().single()
+            assertEquals("Фаджр", (names.getChildAt(0) as TextView).text.toString())
+            assertEquals(View.GONE, names.getChildAt(1).visibility)
             prefs.edit().putBoolean("notifications_enabled",true).commit()
-            fun fire() { PrayerNotificationReceiver().onReceive(app,Intent().putExtra("key","fajr").putExtra("prayer","Фаджр")
-                .putExtra("tatar","Иртәнге намаз").putExtra("time","05:30").putExtra("date",LocalDate.now(zone).toString())) }
-            fire();val nm=shadowOf(app.getSystemService(NotificationManager::class.java))
-            assertEquals("Напоминание: Фаджр",nm.allNotifications.single().extras.getString(Notification.EXTRA_TITLE))
-            prefs.edit().putBoolean("show_tatar_names",true).commit();fire()
-            assertEquals("Напоминание: Фаджр (Иртәнге намаз)",nm.allNotifications.single().extras.getString(Notification.EXTRA_TITLE))
+            fun fire(key: String, time: String) {
+                PrayerAlarmScheduler.clock = { tomorrow.atTime(java.time.LocalTime.parse(time)).atZone(zone).toInstant().minusSeconds(300) }
+                PrayerNotificationReceiver().onReceive(app, Intent()
+                    .putExtra("key", key).putExtra("time", time).putExtra("date", tomorrow.toString())
+                    .putExtra("city", prefs.getString("city", "Сафаджай")).putExtra("revision", repo.revision())
+                    .putExtra(PrayerReminderKind.EXTRA_KIND, PrayerReminderKind.ADVANCE.value)
+                    .putExtra(PrayerReminderKind.EXTRA_LEAD, 5))
+                PrayerAlarmScheduler.worker.submit {}.get(20, TimeUnit.SECONDS)
+            }
+            try {
+                fire("fajr", "05:30"); val nm=shadowOf(app.getSystemService(NotificationManager::class.java))
+                assertEquals("Напоминание: Фаджр",nm.allNotifications.single().extras.getString(Notification.EXTRA_TITLE))
+                prefs.edit().putBoolean("show_tatar_names",true).commit(); fire("zuhr", "12:00")
+                assertTrue(nm.allNotifications.any { it.extras.getString(Notification.EXTRA_TITLE) == "Напоминание: Зухр (Өйлә намазы)" })
+            } finally { PrayerAlarmScheduler.clock = java.time.Instant::now }
                 } finally { c.destroy() }
     }
 

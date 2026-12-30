@@ -35,7 +35,7 @@ class ThemeAndRamadanTest {
 
     @Before fun setup() {
         prefs.edit().clear().putBoolean("notifications_enabled", false).commit()
-        TestNetwork.offline(app)
+        TestNetwork.offline(app); TestNetwork.published(app)
         HolidayCalendar.setRemote(LocalDate.now(java.time.ZoneId.of("Europe/Moscow")).year, null)
         app.filesDir.listFiles()?.filter { it.name.startsWith("downloaded-holidays-") }?.forEach { it.delete() }
     }
@@ -51,7 +51,7 @@ class ThemeAndRamadanTest {
         controller.start().resume().visible()
         // Drain startup work before supplying the explicit validated test events.
         ReflectionHelpers.getStaticField<java.util.concurrent.ExecutorService>(
-            Class.forName("ru.namaz.safadzhay.MainActivityKt"), "holidayUpdateWorker")
+            Class.forName("ru.namaz.safadzhay.MainActivityKt"), "calendarUpdateWorker")
             .submit {}.get(30, java.util.concurrent.TimeUnit.SECONDS)
         return controller
     }
@@ -215,10 +215,11 @@ class ThemeAndRamadanTest {
         val today = LocalDate.now(zone)
         // Unit-test data only: exercise the normal validated holiday pipeline and
         // the real system clock. No date/time replacement is part of the app.
+        val startDate = if (today.plusDays(29).year == today.year) today else today.minusDays(28)
         val body = org.json.JSONObject().put("year", today.year).put("source", "Unit test")
             .put("holidays", org.json.JSONArray()
-                .put(org.json.JSONObject().put("date", today.toString()).put("title", "Начало Рамадана").put("description", ""))
-                .put(org.json.JSONObject().put("date", today.plusDays(1).toString()).put("title", "Ураза-байрам").put("description", "")))
+                .put(org.json.JSONObject().put("date", startDate.toString()).put("title", "Начало Рамадана").put("description", ""))
+                .put(org.json.JSONObject().put("date", startDate.plusDays(29).toString()).put("title", "Ураза-байрам").put("description", "")))
         val bytes = body.toString().toByteArray()
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
         val manifest = org.json.JSONObject().put("schemaVersion", 1).put("holidays", org.json.JSONArray()
@@ -229,7 +230,7 @@ class ThemeAndRamadanTest {
         assertNotNull(validatedEvents)
         HolidayCalendar.setRemote(today.year, validatedEvents)
         try {
-            assertEquals(1, HolidayCalendar.ramadanDay(today))
+            assertEquals(java.time.temporal.ChronoUnit.DAYS.between(startDate, today).toInt() + 1, HolidayCalendar.ramadanDay(today))
             for ((mode, dark) in listOf(ThemeMode.LIGHT to false, ThemeMode.DARK to true, ThemeMode.SYSTEM to false, ThemeMode.SYSTEM to true)) {
                 systemDark(dark); ThemeSettings.save(app, mode)
                 for (key in listOf("suhoor", "iftar", "after")) {
@@ -247,14 +248,14 @@ class ThemeAndRamadanTest {
                         val times = offsets.map { java.time.LocalTime.ofSecondOfDay((minute + it) * 60L).toString() }
                         val day = PrayerDay(today.toString(), times[0], times[1], times[2], times[3], times[4])
                         HolidayCalendar.setRemote(today.year, validatedEvents)
-                        ReflectionHelpers.setField(a, "safadzhayData", listOf(day))
+                        TestNetwork.installDay(ReflectionHelpers.getField(a, "scheduleRepository"), day)
                         ReflectionHelpers.setField(a, "lastPrayerRender", "")
                         invoke(a, "update")
                         assertTheme(a, dark)
                         val next = ReflectionHelpers.getField<TextView>(a, "nextName")
                         assertEquals(when (key) { "suhoor" -> "До окончания сухура"; "iftar" -> "До ифтара"; else -> "Время ифтара наступило" }, next.text.toString())
                         screenshot(a.findViewById(android.R.id.content), "ramadan-$key-${mode.storedValue}-$dark")
-                        assertRamadanArtwork(a, key, dark)
+                        assertRamadanArtwork(a, key, dark, java.time.temporal.ChronoUnit.DAYS.between(startDate, today).toInt() + 1)
                         assertArtworkClipping(a, "ramadan-$key-${mode.storedValue}-$dark")
                         if (key == "iftar") {
                             ReflectionHelpers.setField(a, "scheduleTabSelected", true); invoke(a, "update")
@@ -343,7 +344,7 @@ class ThemeAndRamadanTest {
         bitmap.recycle()
     }
 
-    private fun assertRamadanArtwork(a: MainActivity, scene: String, dark: Boolean) {
+    private fun assertRamadanArtwork(a: MainActivity, scene: String, dark: Boolean, expectedDay: Int) {
         val colors = AppColors(dark)
         val banner = ReflectionHelpers.getField<LinearLayout>(a, "ramadanCard")
         val header = walk(banner).filterIsInstance<ImageView>().single()
@@ -354,7 +355,7 @@ class ThemeAndRamadanTest {
         assertEquals(colors.ramadanImageAccent,
             walk(banner).filterIsInstance<TextView>().single { it.text == "Рамадан" }.currentTextColor)
         val day = banner.findViewWithTag<TextView>("ramadan_day")
-        assertEquals("Сегодня 1-й день поста", day.text.toString())
+        assertEquals("Сегодня $expectedDay-й день поста", day.text.toString())
         assertFalse(walk(a.findViewById(android.R.id.content)).filterIsInstance<TextView>()
             .any { it.text.contains("Тест UI") })
         val clock = ReflectionHelpers.getField<TextView>(a, "currentTimeText")
