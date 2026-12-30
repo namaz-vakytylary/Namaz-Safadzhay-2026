@@ -1231,9 +1231,7 @@ headerBox.addView(
         if (selectedCity != city.name) {
             selectedCity = city.name
             lastPrayerRender = ""; lastCalendarRender = ""; lastAlarmSignature = ""
-            val minMonth = calendarMinMonth()
-        val maxMonth = calendarMaxMonth()
-        calendarMonth = calendarMonth.coerceIn(minMonth, maxMonth)
+            calendarMonth = calendarMonth.coerceIn(calendarMinMonth(), calendarMaxMonth())
             update(); schedulePrayerNotifications()
         }
         refreshCitySelectionUi()
